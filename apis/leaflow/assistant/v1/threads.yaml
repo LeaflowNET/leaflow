@@ -60,6 +60,25 @@ paths:
                 $ref: "#/components/schemas/ThreadListResponseBody"
         default:
           $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/threads/companion:
+    get:
+      summary: Get the personal companion conversation
+      description: |-
+        Returns (lazily provisioning on first access) the caller's single permanent, undeletable personal
+        companion conversation ("随行助手") in this project. Legacy personal conversations are archived
+        read-only and can be recalled on demand from the companion conversation via `thread__search` / `thread__read`.
+      operationId: get-companion-thread
+      tags:
+        - Thread
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
   /api/v1/threads/{thread}:
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/ThreadId
@@ -249,6 +268,9 @@ components:
       properties:
         id:
           type: string
+        isCompanion:
+          description: True when this is the caller's sole permanent personal companion conversation ("随行助手") in this project.
+          type: boolean
         agentId:
           description: The project agent this conversation belongs to. Null for personal conversations.
           type:
@@ -275,16 +297,6 @@ components:
           type:
             - string
             - "null"
-        folderId:
-          description: The folder that holds this conversation. Null for subagents, which are not filed.
-          type:
-            - string
-            - "null"
-        orderVersion:
-          description: The version of this conversation's place in its folder. Pass it as `expectedVersion` when moving it.
-          type: integer
-          format: int64
-          minimum: 0
         modelId:
           description: The Canopy model the next model request uses.
           type: string
@@ -293,6 +305,8 @@ components:
           anyOf:
             - $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
             - type: "null"
+        mode:
+          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         status:
@@ -307,11 +321,14 @@ components:
           type:
             - string
             - "null"
-        todos:
-          description: The assistant's current plan, in order. Empty when it has none.
+        taskSummary:
+          description: Live progress over active execution steps or assigned tasks in this conversation.
+          $ref: "#/components/schemas/ThreadTaskSummaryResource"
+        steps:
+          description: Ordered read-only execution steps maintained by the assistant for ad-hoc work in this conversation.
           type: array
           items:
-            $ref: "#/components/schemas/TodoResource"
+            $ref: ./tasks.yaml#/components/schemas/StepResource
         pendingAction:
           description: What this conversation is waiting for from a person. It may belong to one of its subagents.
           anyOf:
@@ -348,20 +365,21 @@ components:
           format: date-time
       required:
         - id
+        - isCompanion
         - agentId
         - role
         - parentId
         - subagentName
         - title
-        - folderId
-        - orderVersion
         - modelId
         - reasoningEffort
+        - mode
         - approvalMode
         - status
         - activity
         - recentMessage
-        - todos
+        - taskSummary
+        - steps
         - pendingAction
         - subagents
         - lastTurn
@@ -373,26 +391,31 @@ components:
         - createdAt
         - updatedAt
       additionalProperties: false
-    TodoResource:
+    ThreadTaskSummaryResource:
       type: object
       properties:
-        content:
-          description: The step as an instruction — "Install nginx".
-          type: string
-        activeForm:
-          description: The same step phrased as happening now — "Installing nginx". Show this one while the step is in progress.
-          type: string
-        status:
-          description: Where this step stands. At most one step is in_progress at any time.
-          type: string
-          enum:
-            - pending
-            - in_progress
-            - completed
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        completed:
+          type: integer
+          format: int64
+          minimum: 0
+        inProgress:
+          type: integer
+          format: int64
+          minimum: 0
+        activeTitle:
+          description: Present-participle or title of the current `in_progress` step or task in this conversation. Null when none is active.
+          type:
+            - string
+            - "null"
       required:
-        - content
-        - activeForm
-        - status
+        - total
+        - completed
+        - inProgress
+        - activeTitle
       additionalProperties: false
     PendingActionResource:
       description: A tool call that cannot continue until a person approves it or answers it.
@@ -536,10 +559,6 @@ components:
           type: string
           minLength: 1
           maxLength: 255
-        folderId:
-          description: The folder to file it in. Omit for the inbox.
-          type: string
-          maxLength: 64
         modelId:
           description: Omit to use the caller's default model.
           type: string
@@ -548,6 +567,8 @@ components:
         reasoningEffort:
           description: Omit to use the caller's default effort, or medium.
           $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
+        mode:
+          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         message:
@@ -579,10 +600,6 @@ components:
           uniqueItems: true
           items:
             type: string
-        folderId:
-          description: Only conversations in this folder.
-          type: string
-          maxLength: 64
         agentId:
           description: Only conversations belonging to this project agent.
           type: string
@@ -617,13 +634,11 @@ components:
         sort:
           description: |-
             `attention` puts conversations that need action first, then running ones, then the most
-            recent. `recent` orders by last activity. `manual` is the order inside a folder and requires
-            folderId.
+            recent. `recent` orders by last activity.
           type: string
           enum:
             - attention
             - recent
-            - manual
           default: attention
         cursor:
           type: string
@@ -705,6 +720,8 @@ components:
           anyOf:
             - $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
             - type: "null"
+        mode:
+          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         archived:
@@ -734,6 +751,10 @@ components:
           type: integer
           format: int64
           minimum: 0
+        rewindFiles:
+          description: When true, also rolls back remote machine/instance file edits recorded on the reverted turns (using Shadow Git or POSIX CAS fallback).
+          type: boolean
+          default: false
       required:
         - ordinal
       additionalProperties: false
@@ -744,6 +765,18 @@ components:
           type: integer
           format: int64
           minimum: 0
+        rewoundHosts:
+          description: Number of remote host snapshots rolled back when `rewindFiles` was true.
+          type: integer
+          format: int64
+          minimum: 0
+        warnings:
+          description: Non-fatal notes from file rollback (for example when a git-less host also ran arbitrary shell commands).
+          type: array
+          items:
+            type: string
       required:
         - reverted
+        - rewoundHosts
+        - warnings
       additionalProperties: false

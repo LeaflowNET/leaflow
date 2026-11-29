@@ -3,16 +3,9 @@ paths:
     post:
       summary: Create a task
       description: |-
-        A task does something on a trigger and reports to a conversation. Its action either sends a
-        prompt to the conversation, which starts a turn there, or runs a command on an instance and
-        sends the result to the conversation when it ends.
-
-        `trigger.type` `now` runs once immediately; `at` runs once at `runAt`; `interval` repeats every
-        `intervalSeconds` from `anchorAt`; `cron` repeats on a cron expression in `timezone`. Each
-        execution is a run, listed under /runs.
-
-        Fails with 404 when the conversation does not exist and with 409 and code THREAD_ARCHIVED when
-        it is archived.
+        Creates a project-shared task (optionally broken into subtasks via `parentId` or assigned to an
+        `@agent`, `@group`, or project member). Execution steps inside a task or conversation are maintained
+        by agents via `step__write`.
       operationId: create-task
       tags:
         - Task
@@ -33,7 +26,9 @@ paths:
           $ref: ./openapi.yaml#/components/responses/Error
     query:
       summary: Search tasks
-      description: The caller's tasks in this project, most recently created first.
+      description: |-
+        Searches project-shared tasks. By default (`scope: project`), returns all tasks in the project;
+        `scope: mine` returns tasks assigned to the caller.
       operationId: search-tasks
       tags:
         - Task
@@ -50,6 +45,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskListResponseBody"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/tasks:batch:
+    post:
+      summary: Create tasks in batch
+      description: Creates multiple project-shared tasks in a single transaction.
+      operationId: batch-create-tasks
+      tags:
+        - Task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchCreateTasksRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchCreateTasksResponseBody"
         default:
           $ref: ./openapi.yaml#/components/responses/Error
   /api/v1/tasks/{task}:
@@ -71,9 +88,6 @@ paths:
           $ref: ./openapi.yaml#/components/responses/Error
     patch:
       summary: Update a task
-      description: |-
-        Changes the name, trigger or action. Omitted fields stay as they are; `trigger` and `action`
-        are replaced as a whole. A run already in progress keeps the settings it started with.
       operationId: update-task
       tags:
         - Task
@@ -94,7 +108,6 @@ paths:
           $ref: ./openapi.yaml#/components/responses/Error
     delete:
       summary: Delete a task
-      description: Cancels a run in progress and removes the task. Its runs stay readable in the conversation's transcript.
       operationId: delete-task
       tags:
         - Task
@@ -103,178 +116,136 @@ paths:
           description: No Content
         default:
           $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/tasks/{task}:run:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/TaskId
-    post:
-      summary: Run a task now
-      description: |-
-        Starts a run immediately, outside its trigger. Fails with 409 and code TASK_RUNNING when a run
-        is already in progress and the overlap policy is `skip`.
-      operationId: run-task
-      tags:
-        - Task
-      responses:
-        "202":
-          description: Accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TaskRunResource"
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/tasks/{task}:pause:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/TaskId
-    post:
-      summary: Pause a task
-      description: Stops future runs from its trigger. A run in progress continues. Pausing a paused task succeeds.
-      operationId: pause-task
-      tags:
-        - Task
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TaskResource"
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/tasks/{task}:resume:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/TaskId
-    post:
-      summary: Resume a task
-      description: Lets its trigger start runs again. Missed runs within `catchupSeconds` are started. Resuming an active task succeeds.
-      operationId: resume-task
-      tags:
-        - Task
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TaskResource"
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/tasks/{task}:cancel:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/TaskId
-    post:
-      summary: Cancel the running run
-      description: Stops the run in progress. The conversation is told the run was cancelled. Succeeds when nothing is running.
-      operationId: cancel-task-run
-      tags:
-        - Task
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TaskResource"
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/tasks/{task}/runs:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/TaskId
-    get:
-      summary: List a task's runs
-      description: Newest first, without output; read a run with get-task-run for it.
-      operationId: list-task-runs
-      tags:
-        - Task
-      parameters:
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TaskRunListResponseBody"
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/tasks/{task}/runs/{run}:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/TaskId
-      - name: run
-        in: path
-        required: true
-        description: A task run id.
-        schema:
-          type: string
-          maxLength: 128
-    get:
-      summary: Get a task run
-      description: One run with the end of its output.
-      operationId: get-task-run
-      tags:
-        - Task
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TaskRunResource"
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
 components:
   schemas:
+    TaskStatus:
+      type: string
+      enum:
+        - pending
+        - in_progress
+        - blocked
+        - completed
+        - canceled
+    TaskPriority:
+      type: string
+      enum:
+        - low
+        - medium
+        - high
+        - urgent
+    StepStatus:
+      type: string
+      enum:
+        - pending
+        - in_progress
+        - completed
+        - skipped
+    StepResource:
+      description: Read-only execution step maintained by an agent inside a task or conversation.
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        activeForm:
+          description: Present-participle label while in progress (e.g. "Migrating database"). Empty falls back to `title`.
+          type: string
+        status:
+          $ref: "#/components/schemas/StepStatus"
+      required:
+        - id
+        - title
+        - activeForm
+        - status
+      additionalProperties: false
+    TaskSubtaskCountsResource:
+      description: Rollup counts of direct subtasks (`parentId == task.id`).
+      type: object
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        completed:
+          type: integer
+          format: int64
+          minimum: 0
+        inProgress:
+          type: integer
+          format: int64
+          minimum: 0
+        blocked:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - total
+        - completed
+        - inProgress
+        - blocked
+      additionalProperties: false
     TaskResource:
       type: object
       properties:
         id:
           type: string
-        agentId:
-          description: The project agent this task belongs to. Null for a person's private task.
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        priority:
+          $ref: "#/components/schemas/TaskPriority"
+        ordinal:
+          type: integer
+          format: int64
+          minimum: 0
+        parentId:
+          type:
+            - string
+            - "null"
+        documentId:
+          description: Optional linked deliverable, specification, or actionable plan document id.
           type:
             - string
             - "null"
         threadId:
-          description: The conversation the task reports to.
-          type: string
-        name:
-          type: string
-        status:
-          description: "`completed` is a one-time task whose run has ended."
-          type: string
-          enum:
-            - active
-            - paused
-            - completed
-            - cancelled
-        trigger:
-          $ref: "#/components/schemas/TaskTrigger"
-        action:
-          $ref: "#/components/schemas/TaskAction"
-        nextRunAt:
-          description: When the trigger starts the next run. Null when it will not.
+          type:
+            - string
+            - "null"
+        assigneeId:
+          description: IAM user id responsible for this task (personal account, agent service account, or group lead service account).
+          type:
+            - string
+            - "null"
+        createdBy:
+          description: IAM user id that created this task.
+          type:
+            - string
+            - "null"
+        createdFromItemId:
+          type:
+            - string
+            - "null"
+        dueAt:
           type:
             - string
             - "null"
           format: date-time
-        eventVersion:
-          description: |-
-            For `event`. The event version the condition was checked against. It advances when the event
-            gains a newer version that the condition still fits; when it no longer fits, the task is
-            paused and a failed run records TASK_EVENT_VERSION_INCOMPATIBLE.
+        steps:
+          description: Ordered read-only execution steps maintained by the assigned agent.
+          type: array
+          items:
+            $ref: "#/components/schemas/StepResource"
+        subtasks:
+          $ref: "#/components/schemas/TaskSubtaskCountsResource"
+        completedAt:
           type:
-            - integer
+            - string
             - "null"
-          format: int64
-        eventRunCount:
-          description: For `event`. The event-triggered runs started under the current trigger.
-          type: integer
-          format: int64
-        lastRun:
-          anyOf:
-            - $ref: "#/components/schemas/TaskRunResource"
-            - type: "null"
+          format: date-time
         createdAt:
           type: string
           format: date-time
@@ -283,342 +254,168 @@ components:
           format: date-time
       required:
         - id
-        - agentId
-        - threadId
-        - name
+        - title
+        - description
         - status
-        - trigger
-        - action
-        - nextRunAt
-        - eventVersion
-        - eventRunCount
-        - lastRun
+        - priority
+        - ordinal
+        - parentId
+        - documentId
+        - threadId
+        - assigneeId
+        - createdBy
+        - createdFromItemId
+        - dueAt
+        - steps
+        - subtasks
+        - completedAt
         - createdAt
         - updatedAt
-      additionalProperties: false
-    TaskTrigger:
-      description: |-
-        When the task runs. `type` determines which fields apply. An `event` task runs when a matching
-        event message arrives. Messages are delivered as they happen and are not stored: a message
-        published while delivery is interrupted does not start a run, and a message can arrive late or
-        more than once.
-      type: object
-      properties:
-        type:
-          type: string
-          enum:
-            - now
-            - at
-            - interval
-            - cron
-            - event
-        runAt:
-          description: For `at`.
-          type:
-            - string
-            - "null"
-          format: date-time
-        intervalSeconds:
-          description: For `interval`.
-          type:
-            - integer
-            - "null"
-          format: int64
-          minimum: 10
-        anchorAt:
-          description: For `interval`. Runs fall on anchorAt plus whole intervals. Defaults to the creation time.
-          type:
-            - string
-            - "null"
-          format: date-time
-        cron:
-          description: For `cron`. A cron expression evaluated in `timezone`, for example `0 9 * * 1-5`.
-          type:
-            - string
-            - "null"
-          maxLength: 128
-        timezone:
-          description: An IANA time zone for `cron`.
-          type: string
-          default: UTC
-        overlapPolicy:
-          description: What happens when a run is due while the previous one is still going.
-          type: string
-          enum:
-            - skip
-            - buffer_one
-          default: buffer_one
-        catchupSeconds:
-          description: How late a missed run may still start, for example after a pause or an outage.
-          type: integer
-          format: int64
-          minimum: 10
-          default: 300
-        event:
-          description: For `event`. The full name of the event to listen for.
-          type:
-            - string
-            - "null"
-          maxLength: 128
-        eventKey:
-          description: |-
-            For `event`. A filter on the message key: layers separated by `/`, `+` matching exactly one
-            layer, and `#` as the last layer matching that layer and every layer below it. Null matches
-            every key.
-          type:
-            - string
-            - "null"
-          maxLength: 512
-        eventCondition:
-          description: |-
-            For `event`. A CEL expression that must be true for a message to count, over `data` (the
-            payload) and `event` (`name`, `version`, `key`, `sender_id` and `created_at`). Reading a field
-            the payload does not carry counts as false; use `has()` for optional fields. Null counts every
-            message.
-          type:
-            - string
-            - "null"
-          maxLength: 2048
-        maxRuns:
-          description: For `event`. The number of event-triggered runs after which the task completes. Null means no limit.
-          type:
-            - integer
-            - "null"
-          format: int64
-          minimum: 1
-        expiresAt:
-          description: For `event`. The task stops listening and completes at this time.
-          type:
-            - string
-            - "null"
-          format: date-time
-        cooldownSeconds:
-          description: |-
-            For `event`. The least time between the starts of two event-triggered runs. Messages that
-            match in between are delivered with the next run.
-          type: integer
-          format: int64
-          minimum: 10
-          default: 60
-      required:
-        - type
-      additionalProperties: false
-    TaskAction:
-      description: What a run does. `type` determines which fields apply.
-      type: object
-      properties:
-        type:
-          type: string
-          enum:
-            - prompt
-            - command
-        prompt:
-          description: For `prompt`. Sent to the conversation as a message from the task.
-          type:
-            - string
-            - "null"
-          maxLength: 20000
-        instanceId:
-          description: For `command`. The instance that runs it.
-          type:
-            - string
-            - "null"
-        machineId:
-          description: For `command`. The Fleet machine that runs it.
-          type:
-            - string
-            - "null"
-        command:
-          description: For `command`. A shell command.
-          type:
-            - string
-            - "null"
-          maxLength: 20000
-        timeoutSeconds:
-          description: For `command`. The run fails with status timed_out after this long.
-          type: integer
-          format: int64
-          minimum: 1
-          maximum: 3600
-          default: 3600
-      required:
-        - type
-      additionalProperties: false
-    TaskRunResource:
-      type: object
-      properties:
-        id:
-          type: string
-        taskId:
-          type: string
-        status:
-          type: string
-          enum:
-            - queued
-            - running
-            - completed
-            - failed
-            - cancelled
-            - timed_out
-        startedAt:
-          type:
-            - string
-            - "null"
-          format: date-time
-        finishedAt:
-          type:
-            - string
-            - "null"
-          format: date-time
-        exitCode:
-          description: For commands. Null until the command exits.
-          type:
-            - integer
-            - "null"
-          format: int64
-        output:
-          description: The last 16 KiB of a command's output. Empty for prompts; null in lists, read the run for it.
-          type:
-            - string
-            - "null"
-        errorCode:
-          description: Why the run failed. Null unless status is failed.
-          type:
-            - string
-            - "null"
-        trigger:
-          description: |-
-            How the run started: `schedule` by the task's own trigger, including a task set to run now;
-            `manual` by a person running it outside its schedule; `assistant` by the assistant; `event` by
-            matching event messages.
-          type: string
-          enum:
-            - schedule
-            - manual
-            - assistant
-            - event
-        eventCount:
-          description: For runs started by events, the number of matching messages the run covers.
-          type: integer
-          format: int64
-        events:
-          description: For runs started by events, up to 20 of the messages the run covers. Null in lists; read the run for it.
-          type:
-            - array
-            - "null"
-          items:
-            $ref: "#/components/schemas/TaskRunEvent"
-      required:
-        - id
-        - taskId
-        - status
-        - startedAt
-        - finishedAt
-        - exitCode
-        - output
-        - errorCode
-        - trigger
-        - eventCount
-        - events
-      additionalProperties: false
-    TaskRunEvent:
-      description: An event message that started a run.
-      type: object
-      properties:
-        id:
-          type: string
-        event:
-          type: string
-        version:
-          type: integer
-          format: int64
-        key:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
-        data:
-          description: The payload as published. Null when it was larger than 4 KiB; see dataBytes.
-          type:
-            - object
-            - "null"
-          additionalProperties: true
-        dataBytes:
-          type: integer
-          format: int64
-      required:
-        - id
-        - event
-        - version
-        - key
-        - createdAt
-        - data
-        - dataBytes
       additionalProperties: false
     CreateTaskRequestBody:
       type: object
       properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 240
+        description:
+          type: string
+          maxLength: 32768
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        priority:
+          $ref: "#/components/schemas/TaskPriority"
+        ordinal:
+          type: integer
+          format: int64
+          minimum: 0
+        parentId:
+          type: string
+          maxLength: 64
+        documentId:
+          type: string
+          maxLength: 128
         threadId:
           type: string
-          minLength: 1
           maxLength: 64
-        name:
+        assigneeId:
+          description: Assignee IAM user id, `@slug`, agent id, or group id.
           type: string
-          minLength: 1
-          maxLength: 128
-        trigger:
-          $ref: "#/components/schemas/TaskTrigger"
-        action:
-          $ref: "#/components/schemas/TaskAction"
+          maxLength: 255
+        dueAt:
+          type: string
+          format: date-time
       required:
-        - threadId
-        - name
-        - trigger
-        - action
+        - title
+      additionalProperties: false
+    BatchCreateTasksRequestBody:
+      type: object
+      properties:
+        threadId:
+          type: string
+          maxLength: 64
+        documentId:
+          type: string
+          maxLength: 128
+        assigneeId:
+          description: Default assignee IAM user id, `@slug`, agent id, or group id for tasks in the batch.
+          type: string
+          maxLength: 255
+        tasks:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/CreateTaskRequestBody"
+      required:
+        - tasks
+      additionalProperties: false
+    BatchCreateTasksResponseBody:
+      type: object
+      properties:
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskResource"
+      required:
+        - tasks
       additionalProperties: false
     UpdateTaskRequestBody:
       type: object
       properties:
-        name:
+        title:
           type: string
           minLength: 1
+          maxLength: 240
+        description:
+          type: string
+          maxLength: 32768
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        priority:
+          $ref: "#/components/schemas/TaskPriority"
+        ordinal:
+          type: integer
+          format: int64
+          minimum: 0
+        parentId:
+          type:
+            - string
+            - "null"
+          maxLength: 64
+        documentId:
+          type:
+            - string
+            - "null"
           maxLength: 128
-        trigger:
-          $ref: "#/components/schemas/TaskTrigger"
-        action:
-          $ref: "#/components/schemas/TaskAction"
+        assigneeId:
+          description: Assignee IAM user id, `@slug`, agent id, or group id (null clears the assignee).
+          type:
+            - string
+            - "null"
+          maxLength: 255
+        dueAt:
+          type:
+            - string
+            - "null"
+          format: date-time
       additionalProperties: false
     SearchTasksRequestBody:
       type: object
       properties:
-        agentId:
-          description: Only the tasks belonging to this project agent.
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+        scope:
+          description: |-
+            `project` (default) lists all project-shared tasks; `mine` lists tasks assigned to the caller.
           type: string
-          maxLength: 64
+          enum:
+            - project
+            - mine
         threadId:
-          description: Only the tasks that report to this conversation.
           type: string
           maxLength: 64
+        documentId:
+          type: string
+          maxLength: 128
+        parentId:
+          type: string
+          maxLength: 64
+        assigneeId:
+          description: Filter by assignee IAM user id, `@slug`, agent id, or group id.
+          type: string
+          maxLength: 255
         status:
+          $ref: "#/components/schemas/TaskStatus"
+        q:
           type: string
-          enum:
-            - active
-            - paused
-            - completed
-            - cancelled
-        triggerType:
-          type: string
-          enum:
-            - now
-            - at
-            - interval
-            - cron
-            - event
-        actionType:
-          type: string
-          enum:
-            - prompt
-            - command
+          maxLength: 100
         cursor:
           type: string
           maxLength: 1024
@@ -627,6 +424,48 @@ components:
           minimum: 1
           maximum: 200
           default: 50
+        include:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+              - counts
+      additionalProperties: false
+    TaskCountsResource:
+      type: object
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        pending:
+          type: integer
+          format: int64
+          minimum: 0
+        inProgress:
+          type: integer
+          format: int64
+          minimum: 0
+        blocked:
+          type: integer
+          format: int64
+          minimum: 0
+        completed:
+          type: integer
+          format: int64
+          minimum: 0
+        canceled:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - total
+        - pending
+        - inProgress
+        - blocked
+        - completed
+        - canceled
       additionalProperties: false
     TaskListResponseBody:
       type: object
@@ -639,22 +478,12 @@ components:
           type:
             - string
             - "null"
+        counts:
+          anyOf:
+            - $ref: "#/components/schemas/TaskCountsResource"
+            - type: "null"
       required:
         - tasks
         - nextCursor
-      additionalProperties: false
-    TaskRunListResponseBody:
-      type: object
-      properties:
-        runs:
-          type: array
-          items:
-            $ref: "#/components/schemas/TaskRunResource"
-        nextCursor:
-          type:
-            - string
-            - "null"
-      required:
-        - runs
-        - nextCursor
+        - counts
       additionalProperties: false

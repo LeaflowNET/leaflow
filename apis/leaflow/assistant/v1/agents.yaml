@@ -3,12 +3,21 @@ paths:
     get:
       summary: List project agents
       description: |-
-        Lists the resident agents in this project, ordered by name. Each agent has a single living
-        conversation (`threadId`), an isolated service account (`serviceAccountId`), and an optional
-        Fleet machine binding (`machineId`).
+        Lists the resident specialist and ungrouped agents in this project, ordered by name (group lead
+        backing agents are exposed on their owning `/api/v1/groups` resources). Each agent has a single
+        living conversation (`threadId`), an isolated IAM service account (`serviceAccountId`), a dedicated
+        mailbox (`mailbox`), and an inbound webhook (`webhook`). Fleet machine login and sudo permissions
+        are governed directly by IAM on `serviceAccountId`.
       operationId: list-agents
       tags:
         - Agent
+      parameters:
+        - name: groupId
+          in: query
+          description: Filter by group id or `@slug`, or pass `none` for ungrouped agents.
+          schema:
+            type: string
+            maxLength: 64
       responses:
         "200":
           description: OK
@@ -22,8 +31,7 @@ paths:
       summary: Create a project agent
       description: |-
         Creates a resident agent visible to the whole project, provisions its dedicated IAM service
-        account, grants machine login (and optional sudo) when `machineId` is bound, and creates its
-        single conversation thread.
+        account and `<slug>.<code8>@agents.onleaflow.cloud` mailbox, and creates its single conversation thread.
       operationId: create-agent
       tags:
         - Agent
@@ -62,8 +70,8 @@ paths:
     patch:
       summary: Update a project agent
       description: |-
-        Updates the agent's profile, instructions, machine binding, or conversation model settings.
-        Omitted fields stay as they are; setting `machineId` to null unbinds the Fleet machine.
+        Updates the agent's profile, instructions, group membership, webhook/mailbox settings,
+        or conversation model settings. Omitted fields stay as they are; setting `groupId` to null unbinds it.
       operationId: update-agent
       tags:
         - Agent
@@ -85,7 +93,7 @@ paths:
     delete:
       summary: Delete a project agent
       description: |-
-        Removes the agent and its conversation when idle. Fails with 409 and code THREAD_RUNNING while
+        Removes the agent, its mailbox and its conversation when idle. Fails with 409 and code THREAD_RUNNING while
         its conversation is running.
       operationId: delete-agent
       tags:
@@ -93,6 +101,24 @@ paths:
       responses:
         "204":
           description: No Content
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/agents/{agent}:rotateWebhookToken:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/AgentId
+    post:
+      summary: Rotate agent inbound webhook token
+      description: Generates or replaces the agent's inbound webhook token, invalidating the previous URL immediately, and enables the webhook.
+      operationId: rotate-agent-webhook-token
+      tags:
+        - Agent
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentResource"
         default:
           $ref: ./openapi.yaml#/components/responses/Error
 components:
@@ -105,12 +131,45 @@ components:
       enum:
         - hosted
         - external
+    AgentWebhookResource:
+      description: Inbound debounced HTTP webhook configuration for an agent or group lead.
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        webhookPath:
+          description: Relative path (`/webhook/agents/{token}`) on the public webhook ingress when provisioned.
+          type:
+            - string
+            - "null"
+        webhookUrl:
+          description: Full public webhook URL when `IM_BRIDGE_WEBHOOK_PUBLIC_BASE_URL` is configured, else null.
+          type:
+            - string
+            - "null"
+        debounceSeconds:
+          description: Quiet window in seconds used to coalesce rapid webhook bursts into a single turn message.
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 300
+      required:
+        - enabled
+        - webhookPath
+        - webhookUrl
+        - debounceSeconds
+      additionalProperties: false
     AgentResource:
-      description: A resident project agent with a dedicated service account and single living main thread.
+      description: A resident project agent with a dedicated service account, rotatable webhook and single living main thread.
       type: object
       properties:
         id:
           type: string
+        groupId:
+          description: Optional project group id this agent belongs to. Null when ungrouped.
+          type:
+            - string
+            - "null"
         slug:
           description: Unique handle within the project, used in `@slug` mentions.
           type: string
@@ -125,14 +184,6 @@ components:
         serviceAccountId:
           description: The IAM service account user id this agent acts as.
           type: string
-        machineId:
-          description: The Fleet machine this agent is locked to. Null when unbound.
-          type:
-            - string
-            - "null"
-        machineSudo:
-          description: Whether the agent's service account holds administrative sudo access on `machineId`.
-          type: boolean
         threadId:
           description: The single conversation thread belonging to this agent.
           type: string
@@ -142,6 +193,8 @@ components:
           anyOf:
             - $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
             - type: "null"
+        mode:
+          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         status:
@@ -156,10 +209,8 @@ components:
             - "null"
         unread:
           type: boolean
-        todos:
-          type: array
-          items:
-            $ref: ./threads.yaml#/components/schemas/TodoResource
+        taskSummary:
+          $ref: ./threads.yaml#/components/schemas/ThreadTaskSummaryResource
         pendingAction:
           anyOf:
             - $ref: ./threads.yaml#/components/schemas/PendingActionResource
@@ -170,6 +221,8 @@ components:
           anyOf:
             - $ref: ./threads.yaml#/components/schemas/LastTurnResource
             - type: "null"
+        webhook:
+          $ref: "#/components/schemas/AgentWebhookResource"
         creator:
           description: Who created this agent and via which channel (`console`, `companion`, or `plan`). Null when unknown.
           anyOf:
@@ -183,26 +236,27 @@ components:
           format: date-time
       required:
         - id
+        - groupId
         - slug
         - name
         - description
         - instructions
         - runtime
         - serviceAccountId
-        - machineId
-        - machineSudo
         - threadId
         - modelId
         - reasoningEffort
+        - mode
         - approvalMode
         - status
         - activity
         - recentMessage
         - unread
-        - todos
+        - taskSummary
         - pendingAction
         - subagents
         - lastTurn
+        - webhook
         - creator
         - createdAt
         - updatedAt
@@ -278,6 +332,12 @@ components:
     CreateAgentRequestBody:
       type: object
       properties:
+        groupId:
+          description: Optional group id or slug to place this agent into.
+          type:
+            - string
+            - "null"
+          maxLength: 64
         slug:
           type: string
           minLength: 1
@@ -295,13 +355,6 @@ components:
           maxLength: 32000
         runtime:
           $ref: "#/components/schemas/AgentRuntime"
-        machineId:
-          type:
-            - string
-            - "null"
-          maxLength: 64
-        machineSudo:
-          type: boolean
         modelId:
           type: string
           minLength: 1
@@ -310,6 +363,13 @@ components:
           $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
+        webhookEnabled:
+          type: boolean
+        webhookDebounceSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 300
       required:
         - slug
         - name
@@ -317,6 +377,12 @@ components:
     UpdateAgentRequestBody:
       type: object
       properties:
+        groupId:
+          description: Move this agent to another group (id or slug), or pass null to ungroup it.
+          type:
+            - string
+            - "null"
+          maxLength: 64
         slug:
           type: string
           minLength: 1
@@ -334,13 +400,6 @@ components:
           maxLength: 32000
         runtime:
           $ref: "#/components/schemas/AgentRuntime"
-        machineId:
-          type:
-            - string
-            - "null"
-          maxLength: 64
-        machineSudo:
-          type: boolean
         modelId:
           type: string
           minLength: 1
@@ -351,4 +410,11 @@ components:
             - type: "null"
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
+        webhookEnabled:
+          type: boolean
+        webhookDebounceSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 300
       additionalProperties: false

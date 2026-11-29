@@ -1,0 +1,262 @@
+paths:
+  /api/v1/groups:
+    get:
+      summary: List agent groups
+      description: |-
+        Lists agent groups in this project, ordered by name. Each group is an independent entity backed
+        1:1 by its dedicated group-lead `Agent` (`agentId`, `threadId`, `serviceAccountId`, `mailbox`, `webhook`),
+        shares `@slug` mention space with project agents, holds group-scoped memories and isolated documents,
+        and coordinates its member specialist agents.
+      operationId: list-groups
+      tags:
+        - Group
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupListResponseBody"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+    post:
+      summary: Create an agent group
+      description: |-
+        Creates an agent group in this project and atomically provisions its 1:1 group-lead `Agent`,
+        dedicated IAM service account, permanent main conversation thread, and `<slug>.<code>@agents.onleaflow.cloud` mailbox.
+      operationId: create-group
+      tags:
+        - Group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGroupRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/groups/{group}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/GroupId
+    get:
+      summary: Get an agent group
+      operationId: get-group
+      tags:
+        - Group
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+    patch:
+      summary: Update an agent group
+      operationId: update-group
+      tags:
+        - Group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateGroupRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+    delete:
+      summary: Delete an agent group
+      description: |-
+        Removes the group along with its 1:1 group-lead agent, mailbox and main conversation when idle, while
+        detaching any member specialist agents (`groupId` becomes null) without deleting those specialist agents.
+      operationId: delete-group
+      tags:
+        - Group
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/groups/{group}:rotateWebhookToken:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/GroupId
+    post:
+      summary: Rotate group inbound webhook token
+      description: Generates or replaces the group lead's inbound webhook token and enables the webhook.
+      operationId: rotate-group-webhook-token
+      tags:
+        - Group
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+components:
+  schemas:
+    GroupResource:
+      description: |-
+        A project group (`@slug`) backed 1:1 by its dedicated group-lead `Agent` (`agentId` and hydrated `agent`),
+        which owns its own IAM `serviceAccountId`, single permanent main conversation (`agent.threadId`), dedicated
+        `@agents.onleaflow.cloud` mailbox, and rotatable inbound webhook, while organizing specialist member agents,
+        shared group memories, and group-isolated documents.
+      type: object
+      properties:
+        id:
+          type: string
+        agentId:
+          description: Dedicated 1:1 group-lead agent id owned by this group.
+          type: string
+        slug:
+          description: Unique handle within the project (`@slug`), non-overlapping with agent slugs.
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        agentCount:
+          description: Count of member specialist agents assigned to this group (`agents.group_id == id`).
+          type: integer
+          format: int64
+          minimum: 0
+        agent:
+          description: Hydrated 1:1 group-lead `AgentResource` (carrying `serviceAccountId`, `threadId`, model settings, `webhook`, `mailbox` and live turn status).
+          $ref: ./agents.yaml#/components/schemas/AgentResource
+        createdByUserId:
+          type:
+            - string
+            - "null"
+        createdFromItemId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - agentId
+        - slug
+        - name
+        - description
+        - agentCount
+        - agent
+        - createdByUserId
+        - createdFromItemId
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    GroupListResponseBody:
+      type: object
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: "#/components/schemas/GroupResource"
+      required:
+        - groups
+      additionalProperties: false
+    CreateGroupRequestBody:
+      type: object
+      properties:
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z][a-z0-9-]{0,63}$"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        description:
+          type: string
+          maxLength: 500
+        instructions:
+          type: string
+          maxLength: 32000
+        runtime:
+          $ref: ./agents.yaml#/components/schemas/AgentRuntime
+        modelId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        reasoningEffort:
+          $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
+        approvalMode:
+          $ref: ./openapi.yaml#/components/schemas/ApprovalMode
+        webhookEnabled:
+          type: boolean
+        webhookDebounceSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 300
+      required:
+        - slug
+        - name
+      additionalProperties: false
+    UpdateGroupRequestBody:
+      type: object
+      properties:
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z][a-z0-9-]{0,63}$"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        description:
+          type: string
+          maxLength: 500
+        instructions:
+          type: string
+          maxLength: 32000
+        runtime:
+          $ref: ./agents.yaml#/components/schemas/AgentRuntime
+        modelId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        reasoningEffort:
+          anyOf:
+            - $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
+            - type: "null"
+        approvalMode:
+          $ref: ./openapi.yaml#/components/schemas/ApprovalMode
+        webhookEnabled:
+          type: boolean
+        webhookDebounceSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 300
+      additionalProperties: false

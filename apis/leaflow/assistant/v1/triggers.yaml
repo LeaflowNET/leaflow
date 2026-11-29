@@ -1,0 +1,513 @@
+paths:
+  /api/v1/triggers:
+    post:
+      summary: Create an event trigger
+      description: |-
+        Subscribes a conversation to EventBus messages (such as cloud resource events or
+        `leaflow.assistant.document.updated` for a specific document) with optional CEL filtering and cooldown.
+        Self-authored document updates by the same agent/conversation are automatically ignored to prevent
+        self-excitation loops.
+      operationId: create-trigger
+      tags:
+        - Trigger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTriggerRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+    query:
+      summary: Search event triggers
+      description: EventBus triggers visible to the caller in this project, newest first.
+      operationId: search-triggers
+      tags:
+        - Trigger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchTriggersRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerListResponseBody"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+    get:
+      summary: Get an event trigger
+      operationId: get-trigger
+      tags:
+        - Trigger
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+    patch:
+      summary: Update an event trigger
+      operationId: update-trigger
+      tags:
+        - Trigger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTriggerRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+    delete:
+      summary: Delete an event trigger
+      operationId: delete-trigger
+      tags:
+        - Trigger
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}:run:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+    post:
+      summary: Run an event trigger manually
+      operationId: run-trigger
+      tags:
+        - Trigger
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerRunResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}:pause:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+    post:
+      summary: Pause an event trigger
+      operationId: pause-trigger
+      tags:
+        - Trigger
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}:resume:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+    post:
+      summary: Resume an event trigger
+      operationId: resume-trigger
+      tags:
+        - Trigger
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}:cancel:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+    post:
+      summary: Cancel the running trigger execution
+      operationId: cancel-trigger-run
+      tags:
+        - Trigger
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}/runs:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+    get:
+      summary: List trigger runs
+      operationId: list-trigger-runs
+      tags:
+        - Trigger
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerRunListResponseBody"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/triggers/{trigger}/runs/{run}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/TriggerId
+      - name: run
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+    get:
+      summary: Get a trigger run
+      operationId: get-trigger-run
+      tags:
+        - Trigger
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerRunResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+components:
+  schemas:
+    TriggerStatus:
+      type: string
+      enum:
+        - active
+        - paused
+        - completed
+        - cancelled
+    TriggerFilter:
+      type: object
+      properties:
+        event:
+          type: string
+          minLength: 1
+          maxLength: 128
+        eventKey:
+          type:
+            - string
+            - "null"
+          maxLength: 512
+        eventCondition:
+          type:
+            - string
+            - "null"
+          maxLength: 2048
+        maxRuns:
+          type:
+            - integer
+            - "null"
+          format: int64
+          minimum: 1
+        expiresAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        cooldownSeconds:
+          type: integer
+          format: int64
+          minimum: 10
+          default: 60
+        overlapPolicy:
+          $ref: ./schedules.yaml#/components/schemas/ScheduleOverlapPolicy
+      required:
+        - event
+      additionalProperties: false
+    TriggerRunEvent:
+      type: object
+      properties:
+        id:
+          type: string
+        event:
+          type: string
+        version:
+          type: integer
+          format: int64
+        key:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        data:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+        dataBytes:
+          type: integer
+          format: int64
+      required:
+        - id
+        - event
+        - version
+        - key
+        - createdAt
+        - data
+        - dataBytes
+      additionalProperties: false
+    TriggerRunResource:
+      type: object
+      properties:
+        id:
+          type: string
+        triggerId:
+          type: string
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - completed
+            - failed
+            - cancelled
+            - timed_out
+        source:
+          type: string
+          enum:
+            - event
+            - manual
+            - assistant
+        startedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        finishedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        exitCode:
+          type:
+            - integer
+            - "null"
+          format: int64
+        output:
+          type:
+            - string
+            - "null"
+        errorCode:
+          type:
+            - string
+            - "null"
+        eventCount:
+          type: integer
+          format: int64
+        events:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/TriggerRunEvent"
+      required:
+        - id
+        - triggerId
+        - status
+        - source
+        - startedAt
+        - finishedAt
+        - exitCode
+        - output
+        - errorCode
+        - eventCount
+        - events
+      additionalProperties: false
+    TriggerResource:
+      type: object
+      properties:
+        id:
+          type: string
+        agentId:
+          type:
+            - string
+            - "null"
+        threadId:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/TriggerStatus"
+        filter:
+          $ref: "#/components/schemas/TriggerFilter"
+        action:
+          $ref: ./schedules.yaml#/components/schemas/AutomationAction
+        eventVersion:
+          type:
+            - integer
+            - "null"
+          format: int64
+        runCount:
+          type: integer
+          format: int64
+        lastTriggeredAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        lastRun:
+          anyOf:
+            - $ref: "#/components/schemas/TriggerRunResource"
+            - type: "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - agentId
+        - threadId
+        - name
+        - status
+        - filter
+        - action
+        - eventVersion
+        - runCount
+        - lastTriggeredAt
+        - lastRun
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    CreateTriggerRequestBody:
+      type: object
+      properties:
+        threadId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        documentId:
+          description: Optional shorthand that subscribes to `leaflow.assistant.document.updated` for this document.
+          type: string
+          maxLength: 128
+        taskId:
+          description: Optional shorthand (`*` or a task id) that subscribes to `leaflow.assistant.task.updated` (matching the task itself and its subtasks).
+          type: string
+          maxLength: 64
+        filter:
+          $ref: "#/components/schemas/TriggerFilter"
+        action:
+          $ref: ./schedules.yaml#/components/schemas/AutomationAction
+      required:
+        - threadId
+        - name
+        - action
+      additionalProperties: false
+    UpdateTriggerRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        filter:
+          $ref: "#/components/schemas/TriggerFilter"
+        action:
+          $ref: ./schedules.yaml#/components/schemas/AutomationAction
+      additionalProperties: false
+    SearchTriggersRequestBody:
+      type: object
+      properties:
+        agentId:
+          type: string
+          maxLength: 64
+        threadId:
+          type: string
+          maxLength: 64
+        documentId:
+          type: string
+          maxLength: 128
+        taskId:
+          type: string
+          maxLength: 64
+        event:
+          type: string
+          maxLength: 128
+        status:
+          $ref: "#/components/schemas/TriggerStatus"
+        actionType:
+          type: string
+          enum:
+            - prompt
+            - command
+        cursor:
+          type: string
+          maxLength: 1024
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      additionalProperties: false
+    TriggerListResponseBody:
+      type: object
+      properties:
+        triggers:
+          type: array
+          items:
+            $ref: "#/components/schemas/TriggerResource"
+        nextCursor:
+          type:
+            - string
+            - "null"
+      required:
+        - triggers
+        - nextCursor
+      additionalProperties: false
+    TriggerRunListResponseBody:
+      type: object
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/TriggerRunResource"
+        nextCursor:
+          type:
+            - string
+            - "null"
+      required:
+        - runs
+        - nextCursor
+      additionalProperties: false

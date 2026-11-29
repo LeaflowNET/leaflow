@@ -169,9 +169,10 @@ paths:
     post:
       summary: Answer the assistant's questions
       description: |-
-        Answers an `ask` tool call. Its questions are in the item's `questions`. An item that is already
-        answered also succeeds: another tab may have answered first, or the auto-answer window may have
-        passed, and either way the turn has continued.
+        Answers a question tool call. Its questions are in the item's `questions`. For a blocking
+        question call, answering resumes the waiting turn; for a non-blocking question call whose turn
+        has already moved on, non-empty answers are delivered as a follow-up user message. Repeating
+        an answer on an already decided item succeeds.
       operationId: answer-question
       tags:
         - Item
@@ -181,6 +182,116 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/AnswerQuestionRequestBody"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/threads/{thread}/items/{item}:submitSecret:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ThreadId
+      - $ref: ./openapi.yaml#/components/parameters/ItemId
+    post:
+      summary: Confirm a secret input request after storing credentials directly in Vault
+      description: |-
+        Resolves a `request_secret_input` tool call using the non-sensitive receipt returned after the
+        browser stored the credential directly in Vault (so plaintext never passes through Assistant).
+        Pass `declined: true` to skip providing the secret. For a blocking call, submission resumes the
+        waiting turn; for a non-blocking call whose turn has moved on, a safe metadata receipt is
+        delivered to wake the conversation.
+      operationId: submit-secret-input
+      tags:
+        - Item
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitSecretInputRequestBody"
+      responses:
+        "200":
+          description: Safe metadata receipt of the stored or declined secret input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretInputResultResource"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/threads/{thread}/items/{item}:background:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ThreadId
+      - $ref: ./openapi.yaml#/components/parameters/ItemId
+    post:
+      summary: Move a running command tool call to the background
+      description: |-
+        Detaches an in-progress `machine.run_command` tool call that is currently waiting in the
+        foreground into the background without terminating the remote process, allowing the turn to
+        proceed immediately. Repeating the request when the command is already running in the
+        background or has completed succeeds.
+      operationId: background-tool-call
+      tags:
+        - Item
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/threads/{thread}/commands:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ThreadId
+    get:
+      summary: List background commands of a thread
+      description: |-
+        Returns background commands started in this conversation (passively tracked via EventBus
+        with rate-limited boot-loss reconciliation so Fleet is never polled continuously).
+      operationId: list-thread-commands
+      tags:
+        - Item
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - running
+              - exited
+      responses:
+        "200":
+          description: Background commands of this conversation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadCommandListResponseBody"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/threads/{thread}/commands/{command}:stop:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ThreadId
+      - name: command
+        in: path
+        required: true
+        description: Fleet background command identifier (`cmd_...`)
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    post:
+      summary: Stop a background command and notify the conversation agent
+      description: |-
+        Terminates a detached background command running under this conversation's account on its
+        Fleet machine and delivers a stop notification message to the conversation so the agent
+        knows the background process was manually closed. Succeeds idempotently if the command has
+        already exited or been cleared by a machine reboot.
+      operationId: stop-thread-command
+      tags:
+        - Item
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StopThreadCommandRequestBody"
       responses:
         "204":
           description: No Content
@@ -240,6 +351,7 @@ components:
             - tool_call
             - compaction
             - token_budget_reminder
+            - milestone_reminder
             - turn_failure
         status:
           description: "`queued` is a message sent while the assistant was busy that it has not read yet."
@@ -398,19 +510,25 @@ components:
         type:
           description: |-
             `subagent` for a subagent or its parent conversation, `thread` for another conversation,
-            `agent` for a project agent, `task` for a task, `channel` for a chat app, `plan` or `document`
-            for a structured plan or collaborative document notification.
+            `agent` for a project agent, `group` for a group broadcast, `task` for a task, `channel` for a chat app,
+            or `document` for a shared document / actionable plan notification.
           type: string
           enum:
             - subagent
             - thread
             - agent
             - task
+            - schedule
+            - trigger
             - channel
-            - plan
+            - mail
             - document
+            - group
+            - webhook
+            - workflow
+            - form
         id:
-          description: The conversation, agent, task, channel, plan or document the message came from.
+          description: The conversation, agent, group, task, channel or document the message came from.
           type: string
         slug:
           description: For `agent` sources or agent-owned subagents, the sending agent's slug.
@@ -447,9 +565,15 @@ components:
             - agent
             - subagent
             - task
+            - schedule
+            - trigger
             - channel
-            - plan
+            - mail
             - document
+            - group
+            - webhook
+            - workflow
+            - form
         agentId:
           type:
             - string
@@ -514,6 +638,14 @@ components:
           type:
             - string
             - "null"
+        scheduleId:
+          type:
+            - string
+            - "null"
+        triggerId:
+          type:
+            - string
+            - "null"
         documentId:
           type:
             - string
@@ -545,6 +677,8 @@ components:
         - itemType
         - toolCall
         - taskId
+        - scheduleId
+        - triggerId
         - documentId
         - documentRevision
         - dispatchedAt
@@ -637,21 +771,56 @@ components:
             - integer
             - "null"
           format: int64
+        secretRequest:
+          description: Metadata and field definitions of a `request_secret_input` call. Null for other calls.
+          anyOf:
+            - $ref: "#/components/schemas/SecretInputRequestResource"
+            - type: "null"
+        secretResult:
+          description: Safe non-sensitive receipt once a `request_secret_input` call has been stored in Vault, declined, or superseded. Null while awaiting input or for other calls.
+          anyOf:
+            - $ref: "#/components/schemas/SecretInputResultResource"
+            - type: "null"
+        blocking:
+          description: |-
+            Whether a question call pauses the turn until answered (`true`) or leaves the questions
+            open in the transcript while the turn continues (`false`). Null for calls without questions.
+          type:
+            - boolean
+            - "null"
+        commandId:
+          description: |-
+            Fleet background command identifier (`cmd_...`) for `machine.run_command` calls, populated
+            as soon as the remote process starts. Null for other calls.
+          type:
+            - string
+            - "null"
+        commandMachineId:
+          description: Fleet machine identifier hosting `commandId`. Null for other calls.
+          type:
+            - string
+            - "null"
+        commandBackgrounded:
+          description: |-
+            `false` while the turn is waiting in the foreground for a detachable command (during which
+            `background-tool-call` can move it to the background and stopping the turn terminates it);
+            `true` once started in, auto-promoted to, or manually moved to the background (stopping the
+            turn leaves it running). Null for non-detachable or non-command calls.
+          type:
+            - boolean
+            - "null"
         contentFiles:
           description: |-
-            Files the call returned to the assistant as part of its result, such as a screenshot it
-            looks at. They are working material rather than something handed to the person.
+            Files produced or returned by this tool call (such as generated images, synthesized speech,
+            or visual captures).
           type: array
           items:
             $ref: ./files.yaml#/components/schemas/FileResource
-        artifacts:
-          description: |-
-            The artifact versions this call handed to the person, such as a QR code to scan or an
-            exported report. Show them where the call appears; the latest version of each artifact is
-            also what the turn handed over.
-          type: array
-          items:
-            $ref: ./artifacts.yaml#/components/schemas/ArtifactVersionResource
+        document:
+          description: Shared project document or actionable plan created or updated by this tool call (`doc__create` / `doc__edit` / `doc__exit_plan_mode`), if any.
+          anyOf:
+            - $ref: ./documents.yaml#/components/schemas/DocumentResource
+            - type: "null"
       required:
         - namespace
         - tool
@@ -667,8 +836,14 @@ components:
         - questions
         - answers
         - autoAnswerMs
+        - secretRequest
+        - secretResult
+        - blocking
+        - commandId
+        - commandMachineId
+        - commandBackgrounded
         - contentFiles
-        - artifacts
+        - document
       additionalProperties: false
     PartResource:
       type: object
@@ -684,6 +859,7 @@ components:
             - text
             - file
             - mention
+            - document
         text:
           description: For `text` parts. Grows as the answer is written.
           type:
@@ -699,24 +875,44 @@ components:
           anyOf:
             - $ref: "#/components/schemas/MentionResource"
             - type: "null"
+        document:
+          description: For `document` parts. A shared project document or actionable plan referenced inline.
+          anyOf:
+            - $ref: ./documents.yaml#/components/schemas/DocumentRefResource
+            - type: "null"
       required:
         - id
         - type
         - text
         - file
         - mention
+        - document
       additionalProperties: false
     MentionResource:
       type: object
       properties:
-        agentId:
+        type:
+          description: "`agent` for an individual resident agent or `group` for an agent group."
           type: string
+          enum:
+            - agent
+            - group
+        agentId:
+          type:
+            - string
+            - "null"
+        groupId:
+          type:
+            - string
+            - "null"
         slug:
           type: string
         name:
           type: string
       required:
+        - type
         - agentId
+        - groupId
         - slug
         - name
       additionalProperties: false
@@ -912,6 +1108,11 @@ components:
           type:
             - string
             - "null"
+        documentId:
+          description: For `document` parts. Identifies a shared project document or actionable plan by id or slug.
+          type:
+            - string
+            - "null"
         data:
           type:
             - object
@@ -1075,4 +1276,235 @@ components:
       required:
         - clientId
         - ok
+      additionalProperties: false
+    ThreadCommandListResponseBody:
+      type: object
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThreadCommandResource"
+      required:
+        - commands
+      additionalProperties: false
+    ThreadCommandResource:
+      type: object
+      properties:
+        commandId:
+          type: string
+        machineId:
+          type: string
+        itemId:
+          type:
+            - string
+            - "null"
+        command:
+          type: string
+        workingDirectory:
+          type: string
+        state:
+          type: string
+          enum:
+            - running
+            - exited
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        durationSeconds:
+          type: number
+          format: double
+          minimum: 0
+        exitStatus:
+          type:
+            - integer
+            - "null"
+          format: int32
+        signal:
+          type:
+            - integer
+            - "null"
+          format: int32
+        timedOut:
+          type: boolean
+        reason:
+          description: Terminal reason (`exited`, `stopped`, `timed_out`, `signaled`, `output_limit`, `lost`, or empty while running).
+          type: string
+        outputBytes:
+          type: integer
+          format: int64
+          minimum: 0
+        outputLines:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - commandId
+        - machineId
+        - itemId
+        - command
+        - workingDirectory
+        - state
+        - startedAt
+        - finishedAt
+        - durationSeconds
+        - exitStatus
+        - signal
+        - timedOut
+        - reason
+        - outputBytes
+        - outputLines
+      additionalProperties: false
+    StopThreadCommandRequestBody:
+      type: object
+      properties:
+        machineId:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    SubmitSecretInputRequestBody:
+      type: object
+      properties:
+        declined:
+          description: Set true when the person chooses to skip or decline providing the credential.
+          type: boolean
+        secretId:
+          description: Vault secret identifier (`sec_...`) returned after the client wrote directly to Vault.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+        slug:
+          description: Vault secret slug stored by the client.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+        secretType:
+          type:
+            - string
+            - "null"
+          maxLength: 32
+        fieldKeys:
+          description: Names of the Vault fields populated by the client (no values).
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+      additionalProperties: false
+    SecretInputFieldResource:
+      type: object
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        placeholder:
+          type: string
+        kind:
+          type: string
+          enum:
+            - password
+            - text
+            - textarea
+            - totp_seed
+        required:
+          type: boolean
+      required:
+        - key
+        - label
+        - description
+        - placeholder
+        - kind
+        - required
+      additionalProperties: false
+    SecretInputRequestResource:
+      type: object
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        secretType:
+          type: string
+          enum:
+            - login
+            - basic_auth
+            - api_key
+            - kv_secret
+            - ssh_key
+            - tls_certificate
+            - docker_registry
+            - secure_note
+        mode:
+          type: string
+          enum:
+            - create
+            - upsert
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretInputFieldResource"
+      required:
+        - slug
+        - name
+        - secretType
+        - mode
+        - description
+        - tags
+        - fields
+      additionalProperties: false
+    SecretInputResultResource:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - stored
+            - declined
+            - superseded
+        secretId:
+          type:
+            - string
+            - "null"
+        slug:
+          type: string
+        secretType:
+          type: string
+        fieldKeys:
+          type: array
+          items:
+            type: string
+        submittedByUserId:
+          type:
+            - string
+            - "null"
+        decidedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - status
+        - secretId
+        - slug
+        - secretType
+        - fieldKeys
+        - submittedByUserId
+        - decidedAt
       additionalProperties: false
