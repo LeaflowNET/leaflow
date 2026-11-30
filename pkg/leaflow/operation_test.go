@@ -1,12 +1,15 @@
 package leaflow
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/LeaflowNET/leaflow/pkg/spec"
+	"github.com/LeaflowNET/leaflow/pkg/validate"
 )
 
 func TestRequestRoutesHeaderAndQueryParameters(t *testing.T) {
@@ -72,5 +75,37 @@ func TestSchemaDescribesParameterLocation(t *testing.T) {
 	header := properties["Idempotency-Key"].(map[string]any)
 	if got := header["description"]; got != "header parameter" {
 		t.Fatalf("header description = %q, want %q", got, "header parameter")
+	}
+}
+
+// Aggregating several field failures must keep their diagnostics: the returned
+// error stays free of values, but a caller logging Diagnostic still sees them.
+func TestRequestKeepsValidationDetails(t *testing.T) {
+	operation := &Operation{
+		spec:    &spec.Operation{ID: "create-resource", Service: "example", Method: http.MethodPost, Path: "/resources"},
+		bodyKey: "body",
+		inputs: &spec.Inputs{
+			Body: openapi3.NewObjectSchema().WithProperty("data", openapi3.NewStringSchema()),
+		},
+	}
+
+	_, err := operation.Request(map[string]any{
+		"body": map[string]any{"data": map[string]string{"client_secret": "SENTINEL"}},
+	})
+	if err == nil {
+		t.Fatal("expected validation to fail")
+	}
+
+	if strings.Contains(err.Error(), "SENTINEL") {
+		t.Fatalf("the error echoed the value: %v", err)
+	}
+
+	var validationErr *validate.Error
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("expected a validation error, got %T", err)
+	}
+
+	if !strings.Contains(validationErr.Diagnostic(), "SENTINEL") {
+		t.Fatalf("the aggregated diagnostic lost the value: %s", validationErr.Diagnostic())
 	}
 }

@@ -73,6 +73,22 @@ func (e *Error) Error() string {
 	return strings.Join(e.Problems, "\n       ")
 }
 
+// NewError assembles a validation error from display problems and the details
+// kept for debug logs.
+func NewError(problems, details []string) *Error {
+	return &Error{Problems: problems, details: details}
+}
+
+// DetailLines returns the diagnostic counterparts of Problems. When no details
+// were collected, the problems themselves are all the diagnostics there are.
+func (e *Error) DetailLines() []string {
+	if len(e.details) == 0 {
+		return e.Problems
+	}
+
+	return e.details
+}
+
 // Diagnostic returns the problems with the offending values included. It is
 // for debug logs only: the values may be secrets and must never be rendered
 // into a reply, an API error or anything else a user or model can read.
