@@ -267,7 +267,7 @@ func (b *Binding) Values(cmd *cobra.Command, args []string) (path []string, quer
 
 	path = make([]string, 0, len(b.Path))
 
-	var problems []string
+	var problems, details []string
 
 	for i, parameter := range b.Path {
 		raw := args[i]
@@ -275,13 +275,15 @@ func (b *Binding) Values(cmd *cobra.Command, args []string) (path []string, quer
 
 		converted, convErr := convert(raw, schema)
 		if convErr != nil {
-			problems = append(problems, fmt.Sprintf("<%s> %s", naming.Kebab(parameter.Name), convErr))
+			message := fmt.Sprintf("<%s> %s", naming.Kebab(parameter.Name), convErr)
+			problems = append(problems, message)
+			details = append(details, message)
 
 			continue
 		}
 
 		if verr := validate.Value(schema, converted, pointAtPositional(parameter)); verr != nil {
-			problems = appendProblems(problems, verr)
+			problems, details = appendProblems(problems, details, verr)
 
 			continue
 		}
@@ -303,7 +305,7 @@ func (b *Binding) Values(cmd *cobra.Command, args []string) (path []string, quer
 
 		values, valueErr := queryValues(flags, name, parameter)
 		if valueErr != nil {
-			problems = appendProblems(problems, valueErr)
+			problems, details = appendProblems(problems, details, valueErr)
 
 			continue
 		}
@@ -317,13 +319,11 @@ func (b *Binding) Values(cmd *cobra.Command, args []string) (path []string, quer
 
 	body, bodyErr := b.bodyValue(cmd)
 	if bodyErr != nil {
-		problems = appendProblems(problems, bodyErr)
+		problems, details = appendProblems(problems, details, bodyErr)
 	}
 
 	if len(problems) > 0 {
-		return nil, nil, nil, nil, &validate.Error{
-			Problems: problems,
-		}
+		return nil, nil, nil, nil, validate.NewError(problems, details)
 	}
 
 	return path, query, header, body, nil
@@ -332,13 +332,15 @@ func (b *Binding) Values(cmd *cobra.Command, args []string) (path []string, quer
 // appendProblems flattens a nested validation error instead of folding its
 // entries into one string. Under -o json, problems has to be a real array for a
 // wrapping program to read it.
-func appendProblems(dst []string, err error) []string {
+func appendProblems(problems, details []string, err error) ([]string, []string) {
 	var nested *validate.Error
 	if errors.As(err, &nested) {
-		return append(dst, nested.Problems...)
+		return append(problems, nested.Problems...), append(details, nested.DetailLines()...)
 	}
 
-	return append(dst, err.Error())
+	message := err.Error()
+
+	return append(problems, message), append(details, message)
 }
 
 func queryValues(flags *pflag.FlagSet, name string, parameter *openapi3.Parameter) ([]string, error) {

@@ -172,16 +172,20 @@ func renderParameter(parameter *openapi3.Parameter, in string) map[string]any {
 // has to fix three fields in three round trips is three round trips slower, and
 // on this surface each of those is a model turn.
 func (o *Operation) Request(arguments map[string]any) (*transport.Request, error) {
-	var problems []string
+	var problems, details []string
 
-	problems = append(problems, o.findUnknownArguments(arguments)...)
+	unknown := o.findUnknownArguments(arguments)
+	problems = append(problems, unknown...)
+	details = append(details, unknown...)
 
 	path := o.spec.Path
 
 	for _, parameter := range o.inputs.Path {
 		value, ok := arguments[parameter.Name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("%s is required", parameter.Name))
+			message := fmt.Sprintf("%s is required", parameter.Name)
+			problems = append(problems, message)
+			details = append(details, message)
 
 			continue
 		}
@@ -189,14 +193,16 @@ func (o *Operation) Request(arguments map[string]any) (*transport.Request, error
 		schema := readParameterSchema(parameter)
 
 		if err := validate.Value(schema, value, pointAtArgument(parameter.Name)); err != nil {
-			problems = appendProblems(problems, err)
+			problems, details = appendProblems(problems, details, err)
 
 			continue
 		}
 
 		literal, ok := formatScalar(value)
 		if !ok {
-			problems = append(problems, fmt.Sprintf("%s must be a single value", parameter.Name))
+			message := fmt.Sprintf("%s must be a single value", parameter.Name)
+			problems = append(problems, message)
+			details = append(details, message)
 
 			continue
 		}
@@ -215,7 +221,9 @@ func (o *Operation) Request(arguments map[string]any) (*transport.Request, error
 			// Only what was actually given is sent: `name: ""` filters on an empty
 			// name, while omitting it does not filter on name at all.
 			if parameter.Required {
-				problems = append(problems, fmt.Sprintf("%s is required", parameter.Name))
+				message := fmt.Sprintf("%s is required", parameter.Name)
+				problems = append(problems, message)
+				details = append(details, message)
 			}
 
 			continue
@@ -224,14 +232,14 @@ func (o *Operation) Request(arguments map[string]any) (*transport.Request, error
 		schema := readParameterSchema(parameter)
 
 		if err := validate.Value(schema, value, pointAtArgument(parameter.Name)); err != nil {
-			problems = appendProblems(problems, err)
+			problems, details = appendProblems(problems, details, err)
 
 			continue
 		}
 
 		values, err := queryValues(parameter.Name, value)
 		if err != nil {
-			problems = appendProblems(problems, err)
+			problems, details = appendProblems(problems, details, err)
 
 			continue
 		}
@@ -248,11 +256,13 @@ func (o *Operation) Request(arguments map[string]any) (*transport.Request, error
 	switch {
 	case given && o.inputs.Body != nil:
 		if err := validate.Value(o.inputs.Body, body, pointIntoBody(o.bodyKey)); err != nil {
-			problems = appendProblems(problems, err)
+			problems, details = appendProblems(problems, details, err)
 		}
 
 	case !given && o.spec.RequiresBody():
-		problems = append(problems, fmt.Sprintf("%s is required", o.bodyKey))
+		message := fmt.Sprintf("%s is required", o.bodyKey)
+		problems = append(problems, message)
+		details = append(details, message)
 
 	case !given:
 		// An optional body that was not supplied is omitted rather than sent as
@@ -262,10 +272,9 @@ func (o *Operation) Request(arguments map[string]any) (*transport.Request, error
 
 	if len(problems) > 0 {
 		sort.Strings(problems)
+		sort.Strings(details)
 
-		return nil, &validate.Error{
-			Problems: problems,
-		}
+		return nil, validate.NewError(problems, details)
 	}
 
 	return &transport.Request{
@@ -401,11 +410,13 @@ func pointIntoBody(key string) validate.Labeler {
 	}
 }
 
-func appendProblems(dst []string, err error) []string {
+func appendProblems(problems, details []string, err error) ([]string, []string) {
 	var nested *validate.Error
 	if errors.As(err, &nested) {
-		return append(dst, nested.Problems...)
+		return append(problems, nested.Problems...), append(details, nested.DetailLines()...)
 	}
 
-	return append(dst, err.Error())
+	message := err.Error()
+
+	return append(problems, message), append(details, message)
 }
