@@ -1,6 +1,7 @@
 package validate_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -155,5 +156,67 @@ func TestNullableFieldsAcceptNull(t *testing.T) {
 
 	if err := validate.Value(schema, nil, flat); err != nil {
 		t.Errorf("null was rejected by a nullable field: %v", err)
+	}
+}
+
+// A typed map is still an object. kin-openapi only recognises map[string]any,
+// so without normalization every map[string]string in the request fails as if
+// it had the wrong type.
+func TestTypedMapsAreAcceptedAsObjects(t *testing.T) {
+	schema := schemaOf(t, `      type: object
+      additionalProperties:
+        type: string
+`)
+
+	for _, value := range []any{
+		map[string]string{"client_secret": "value"},
+		map[string]any{"client_secret": "value"},
+	} {
+		if err := validate.Value(schema, value, flat); err != nil {
+			t.Errorf("%T was rejected by an object schema: %v", value, err)
+		}
+	}
+}
+
+// Typed slices have the same problem: kin-openapi only recognises []any.
+func TestTypedSlicesAreAcceptedAsLists(t *testing.T) {
+	schema := schemaOf(t, `      type: array
+      items:
+        type: string
+`)
+
+	for _, value := range []any{[]string{"one"}, []any{"one"}} {
+		if err := validate.Value(schema, value, flat); err != nil {
+			t.Errorf("%T was rejected by an array schema: %v", value, err)
+		}
+	}
+}
+
+// The error returned to a model or user names the kind, never the contents of
+// a container: a request body can carry secrets. Diagnostics keep the value for
+// debug logs only.
+func TestTypeErrorsNameTheKindAndKeepValuesForLogs(t *testing.T) {
+	schema := schemaOf(t, "      type: string\n")
+
+	err := validate.Value(schema, map[string]string{"client_secret": "SENTINEL"}, flat)
+	if err == nil {
+		t.Fatal("expected validation to fail")
+	}
+
+	if strings.Contains(err.Error(), "SENTINEL") {
+		t.Errorf("the error echoed the container contents: %v", err)
+	}
+
+	if !strings.Contains(err.Error(), "got a map") {
+		t.Errorf("the error does not name the actual kind: %v", err)
+	}
+
+	var validationErr *validate.Error
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("expected a validation error, got %T", err)
+	}
+
+	if !strings.Contains(validationErr.Diagnostic(), "SENTINEL") {
+		t.Errorf("the diagnostic lost the offending value: %s", validationErr.Diagnostic())
 	}
 }
