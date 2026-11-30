@@ -16,6 +16,7 @@ package validate
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -52,6 +53,9 @@ type Labeler func(path []string) string
 // someone fix three mistakes in three round trips.
 type Error struct {
 	Problems []string
+	// details mirrors Problems with the offending values included. They exist
+	// for debug logs only; see Diagnostic.
+	details []string
 }
 
 // Unwrap places a validation failure among the transport's kinds, so that one
@@ -69,43 +73,131 @@ func (e *Error) Error() string {
 	return strings.Join(e.Problems, "\n       ")
 }
 
+// Diagnostic returns the problems with the offending values included. It is
+// for debug logs only: the values may be secrets and must never be rendered
+// into a reply, an API error or anything else a user or model can read.
+func (e *Error) Diagnostic() string {
+	if len(e.details) == 0 {
+		return e.Error()
+	}
+
+	return strings.Join(e.details, "\n       ")
+}
+
 func Value(schema *openapi3.Schema, value any, label Labeler) error {
 	if schema == nil {
 		return nil
 	}
 
-	err := schema.VisitJSON(value, openapi3.MultiErrors())
+	err := schema.VisitJSON(normalize(value), openapi3.MultiErrors())
 	if err == nil {
 		return nil
 	}
 
-	problems := collect(err, label)
+	problems, details := collect(err, label)
 	if len(problems) == 0 {
 		return nil
 	}
 
 	sort.Strings(problems)
+	sort.Strings(details)
 
 	return &Error{
 		Problems: problems,
+		details:  details,
 	}
 }
 
-func collect(err error, label Labeler) []string {
-	var problems []string
+// normalize rewrites typed maps and slices into the shapes kin-openapi
+// recognises. VisitJSON treats only map[string]any and []any as objects and
+// lists, so a map[string]string fails an object schema, and the type error used
+// to print the whole map — including secret values — as the reason.
+func normalize(value any) any {
+	if value == nil {
+		return nil
+	}
 
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = normalize(item)
+		}
+
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = normalize(item)
+		}
+
+		return out
+	case []byte:
+		return typed
+	}
+
+	rv := reflect.ValueOf(value)
+
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if rv.IsNil() {
+			return nil
+		}
+
+		return normalize(rv.Elem().Interface())
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return value
+		}
+
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[iter.Key().String()] = normalize(iter.Value().Interface())
+		}
+
+		return out
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return value
+		}
+
+		out := make([]any, rv.Len())
+		for i := range out {
+			out[i] = normalize(rv.Index(i).Interface())
+		}
+
+		return out
+	case reflect.Array:
+		out := make([]any, rv.Len())
+		for i := range out {
+			out[i] = normalize(rv.Index(i).Interface())
+		}
+
+		return out
+	default:
+		return value
+	}
+}
+
+func collect(err error, label Labeler) (problems, details []string) {
 	switch typed := err.(type) {
 	case openapi3.MultiError:
 		for _, one := range typed {
-			problems = append(problems, collect(one, label)...)
+			problem, detail := collect(one, label)
+			problems = append(problems, problem...)
+			details = append(details, detail...)
 		}
 	case *openapi3.SchemaError:
-		problems = append(problems, describe(typed, label))
+		problem := describe(typed, label)
+		problems = append(problems, problem)
+		details = append(details, problem+" (value: "+renderValue(typed.Value)+")")
 	default:
 		problems = append(problems, err.Error())
+		details = append(details, err.Error())
 	}
 
-	return problems
+	return problems, details
 }
 
 // describe rewrites one SchemaError for someone typing a command. Raw, it
@@ -162,7 +254,7 @@ func describe(err *openapi3.SchemaError, label Labeler) string {
 
 	case "type":
 		if schema != nil {
-			return fmt.Sprintf("%s must be %s (got %v)", name, typeName(schema), err.Value)
+			return fmt.Sprintf("%s must be %s (got %s)", name, typeName(schema), valueKind(err.Value))
 		}
 
 	case "pattern":
@@ -243,4 +335,38 @@ func typeName(schema *openapi3.Schema) string {
 	}
 
 	return "another type"
+}
+
+// valueKind names what arrived instead of the expected type. The value itself
+// is left out because a container can hold secrets and the caller cannot tell
+// which fields are sensitive.
+func valueKind(value any) string {
+	if value == nil {
+		return "null"
+	}
+
+	switch reflect.TypeOf(value).Kind() {
+	case reflect.Map:
+		return "a map"
+	case reflect.Slice, reflect.Array:
+		return "a list"
+	case reflect.String:
+		return "a string"
+	case reflect.Bool:
+		return "true or false"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return "a number"
+	default:
+		return "another type"
+	}
+}
+
+func renderValue(value any) string {
+	if value == nil {
+		return "null"
+	}
+
+	return fmt.Sprint(value)
 }
