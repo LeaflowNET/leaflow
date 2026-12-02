@@ -3,7 +3,7 @@ info:
   title: Leaflow Account API
   version: 1.0.0
   description: |-
-    Everything that comes before a project is chosen: registration, the account itself, the projects the caller belongs to, and entry into one of them.
+    Everything that comes before a project is chosen: the account itself, the projects the caller belongs to, and entry into one of them.
 
     ## Authentication
 
@@ -11,7 +11,7 @@ info:
 
     ## Entering a project
 
-    1. `QUERY /account/v1/projects` searches the projects the caller belongs to. The first call registers the account, taking the name and email address from the sign-in claims.
+    1. `QUERY /account/v1/projects` searches the projects the caller belongs to. The first authenticated call provisions the account automatically, taking the name and email address from the sign-in claims.
     2. `POST /account/v1/projects/{projectId}/scoped-tokens` returns a scoped token for the project chosen.
     3. Every other service is called with that scoped token.
 
@@ -27,7 +27,7 @@ info:
        https://console.leaflow.net/applications/authorize?client_id=<client_id>&redirect_uri=<redirect_uri>&state=<state>
        ```
 
-       All three parameters are required. The `redirect_uri` is URL-encoded and must exactly match one of the redirect URIs registered for the application; a custom scheme registered for a public application is accepted in the same way. If a parameter is missing, if the `redirect_uri` does not match, or if the application does not exist or is not active, the page reports the problem to the user and does not redirect. A user who is not signed in, or who has not yet completed registration and accepted the agreements, does so first and then returns to the page.
+       All three parameters are required. The `redirect_uri` is URL-encoded and must exactly match one of the redirect URIs registered for the application; a custom scheme registered for a public application is accepted in the same way. If a parameter is missing, if the `redirect_uri` does not match, or if the application does not exist or is not active, the page reports the problem to the user and does not redirect. A user who is not signed in does so first and then returns to the page.
     2. The user selects a project and confirms the authorization. The console calls `POST /account/v1/me/authorized-applications` and returns the user to the `redirect_uri` with the query parameters `project_id` and `state`. If the user declines, the console returns the user to the `redirect_uri` with `error=access_denied` and `state`. In both cases the existing query parameters of the `redirect_uri` are retained, and a parameter of the same name is replaced. The application must verify that `state` equals the value it supplied before it uses the response.
     3. The application exchanges its access token for a scoped token at `POST /account/v1/projects/{projectId}/scoped-tokens`, as described in the preceding section.
 
@@ -46,17 +46,17 @@ info:
     Looking up slugs and claiming custom slugs are rate limited per account. A request over the limit fails with 429, and `meta.retry_after_seconds` on the error states how many seconds to wait before retrying.
 servers:
   - url: https://account.leaflow.cloud
-    description: Account, agreements, projects and scoped tokens
+    description: Account, projects and scoped tokens
 security:
   - bearerAuth: []
 paths:
   /account/v1/settings:
     get:
-      summary: Get registration and project creation settings
+      summary: Get project creation and quota settings
       description: |-
         No token required.
 
-        While `registration_mode` is not `OPEN`, `POST /account/v1/me:register` answers 403: `CLOSED` refuses everyone, and `INVITE_ONLY` accepts only an email address holding a project invitation. `project_creation_mode` behaves the same way, and `VERIFIED_ONLY` requires identity verification to have completed.
+        While `project_creation_mode` is not `OPEN`, creating a project answers 403: `CLOSED` refuses everyone, and `VERIFIED_ONLY` requires identity verification to have completed.
 
         Both quotas are `0` when unlimited. The decision itself is made at the moment of writing.
       operationId: get-settings
@@ -78,9 +78,9 @@ paths:
                 $ref: "#/components/schemas/Error"
   /account/v1/locales:
     get:
-      summary: List countries and languages for registration
+      summary: List countries and languages for account settings
       description: |-
-        No token required: the registration page renders both lists before an account exists.
+        No token required.
 
         Country names and their order follow `Accept-Language`. A name is rendered in the requested language and the list is ordered by the rules of that language rather than by code point. Simplified Chinese applies when the header is absent.
 
@@ -102,112 +102,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /account/v1/agreements:
-    get:
-      summary: List the agreements registration requires
-      description: |-
-        No token required. Send the `type` and `version` of each one back unchanged to `POST /account/v1/me:register`.
-
-        The array is empty while no agreement is in force, and registration then takes no `consents`.
-      operationId: list-agreements
-      tags:
-        - Agreement
-      security: []
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AgreementListResponseBody"
-        default:
-          description: Error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-  /account/v1/me/consents:
-    get:
-      summary: List the agreements the caller has consented to
-      description: Every record, most recent first, including versions that are no longer current.
-      operationId: list-consents
-      tags:
-        - Agreement
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ConsentListResponseBody"
-        default:
-          description: Error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-    post:
-      summary: Consent to the current agreements
-      description: |-
-        Call this once a new version is published, which is whenever `pending_agreements` on `GET /account/v1/me` is not empty.
-
-        Only the version currently in force is accepted; consenting to an earlier one answers 409. Submitting the same version twice is not an error and leaves the first record in place.
-      operationId: accept-agreements
-      tags:
-        - Agreement
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/AcceptConsentsRequestBody"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AccountResource"
-        default:
-          description: Error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-  /account/v1/me:register:
-    post:
-      summary: Register an account
-      description: |-
-        Call this after signing in at auth.leaflow.net, carrying the access token. The name and email address are taken from the sign-in claims and are not read from the request body.
-
-        `consents` must cover every agreement returned by `GET /account/v1/agreements`, at the same versions. A missing agreement answers 400 and a stale version answers 409, in which case fetch the list again. An account that already exists answers 409, and one that has been deleted answers 410 `USER_DELETED`: the same sign-in cannot register again.
-      operationId: register
-      tags:
-        - Account
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RegisterRequestBody"
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AccountResource"
-        default:
-          description: Error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
   /account/v1/me:
     get:
       summary: Get the current account
       description: |-
-        `pending_agreements` holds the agreements not yet consented to. While it is not empty, obtain consent and call `POST /account/v1/me/consents`.
+        Provisions the account automatically on first sign-in using the name, email address and verification status from the token claims.
 
         `status` is `DELETING` while a deletion is open; see `GET /account/v1/me/deletion`. A deleted account answers 410 `USER_DELETED`.
       operationId: get-account
@@ -259,7 +158,7 @@ paths:
         - If any service refuses, the account returns to use, `state` becomes `none`, and `rejected_at` and `objections` say why.
         - Otherwise `state` becomes `scheduled`, and the account is deleted at `scheduled_at`, fifteen days after the request. The conditions are checked once more at that time.
 
-        The deletion can be cancelled with `POST /account/v1/me:undelete` until `scheduled_at`, and not after. Once carried out it cannot be undone, and the same sign-in cannot register again. Any remaining balance and prepaid benefits are forfeited, which `acknowledge_forfeiture` confirms.
+        The deletion can be cancelled with `POST /account/v1/me:undelete` until `scheduled_at`, and not after. Once carried out it cannot be undone, and the same sign-in cannot be provisioned again. Any remaining balance and prepaid benefits are forfeited, which `acknowledge_forfeiture` confirms.
 
         Requesting again while a deletion is open returns it unchanged. Fails with 412 `USER_OWNS_PROJECTS` while `blocking_projects` is not empty, and with 401 `INSUFFICIENT_USER_AUTHENTICATION` unless the caller signed in within the last `meta.max_age` seconds; sign in again with that `max_age` and retry.
       operationId: request-account-deletion
@@ -1046,122 +945,10 @@ components:
             - OPEN
             - VERIFIED_ONLY
             - CLOSED
-        registration_mode:
-          description: INVITE_ONLY accepts only an email address holding a project invitation
-          type: string
-          enum:
-            - OPEN
-            - INVITE_ONLY
-            - CLOSED
       required:
-        - registration_mode
         - project_creation_mode
         - max_projects_per_user
         - max_members_per_project
-      additionalProperties: false
-    AgreementResource:
-      type: object
-      properties:
-        effective_at:
-          description: From this moment on, registration requires this version
-          type: string
-          format: date-time
-        type:
-          type: string
-          enum:
-            - TERMS
-            - PRIVACY
-            - DPA
-        url:
-          description: Where the text is published
-          type: string
-        version:
-          description: Send this value back unchanged when consenting
-          type: string
-      required:
-        - type
-        - version
-        - url
-        - effective_at
-      additionalProperties: false
-    AgreementListResponseBody:
-      type: object
-      properties:
-        items:
-          type:
-            - array
-            - "null"
-          items:
-            $ref: "#/components/schemas/AgreementResource"
-      required:
-        - items
-      additionalProperties: false
-    ConsentResource:
-      type: object
-      properties:
-        consented_at:
-          type: string
-          format: date-time
-        method:
-          description: OFFLINE is a consent given off the platform and recorded by an operator
-          type: string
-          enum:
-            - CLICKWRAP
-            - OFFLINE
-        type:
-          type: string
-          enum:
-            - TERMS
-            - PRIVACY
-            - DPA
-        version:
-          type: string
-      required:
-        - type
-        - version
-        - consented_at
-        - method
-      additionalProperties: false
-    ConsentListResponseBody:
-      type: object
-      properties:
-        items:
-          type:
-            - array
-            - "null"
-          items:
-            $ref: "#/components/schemas/ConsentResource"
-      required:
-        - items
-      additionalProperties: false
-    ConsentBody:
-      type: object
-      properties:
-        type:
-          type: string
-          enum:
-            - TERMS
-            - PRIVACY
-            - DPA
-        version:
-          type: string
-          minLength: 1
-          maxLength: 32
-      required:
-        - type
-        - version
-      additionalProperties: false
-    AcceptConsentsRequestBody:
-      type: object
-      properties:
-        consents:
-          type:
-            - array
-            - "null"
-          items:
-            $ref: "#/components/schemas/ConsentBody"
-      required:
-        - consents
       additionalProperties: false
     AccountResource:
       type: object
@@ -1186,17 +973,11 @@ components:
           description: Taken from the sign-in claims; may be empty
           type: string
         country:
-          description: ISO 3166-1 alpha-2. Empty on an account that registered before this was required; such an account continues to work and can set it from the settings page
+          description: ISO 3166-1 alpha-2. Empty while never set; can be updated from the settings page
           type: string
         locale:
           description: Empty while never set, in which case `Accept-Language` applies, and the platform default when that is absent as well
           type: string
-        pending_agreements:
-          type:
-            - array
-            - "null"
-          items:
-            $ref: "#/components/schemas/AgreementResource"
         status:
           type: string
           enum:
@@ -1212,7 +993,6 @@ components:
         - status
         - email_verified_at
         - created_at
-        - pending_agreements
       additionalProperties: false
     AccountDeletionState:
       description: "`none` while no deletion is open. `checking` while the services holding data for the account are asked whether it can be closed. `scheduled` once they agree; it is carried out at `scheduled_at` and can be cancelled until then. `executing` once `scheduled_at` has passed; it can no longer be cancelled"
@@ -1279,28 +1059,6 @@ components:
       required:
         - service
         - code
-      additionalProperties: false
-    RegisterRequestBody:
-      type: object
-      properties:
-        consents:
-          description: Must cover every agreement currently in force, at the versions returned by GET /account/v1/agreements
-          type:
-            - array
-            - "null"
-          items:
-            $ref: "#/components/schemas/ConsentBody"
-        country:
-          description: ISO 3166-1 alpha-2 (CN, HK, US). Must denote a country or territory that exists; codes such as EU and ZZ hold a place in the standard without denoting one and are refused
-          type: string
-          minLength: 2
-          maxLength: 2
-        locale:
-          $ref: "#/components/schemas/Locale"
-      required:
-        - consents
-        - country
-        - locale
       additionalProperties: false
     LocaleOptionsResource:
       type: object
