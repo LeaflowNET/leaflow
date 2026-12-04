@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package leaflow.fleet.controlplane.telemetry.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/leaflowapis/leaflow-go/fleet/controlplane/telemetry/v1;telemetryv1";
+
+// Ephemeral machine telemetry exchanged on the daemon's control connection
+// (leaflow.fleet.controlplane.control.v1). A machine advertises support for
+// this package in ReportMachineStatusRequest.features.
+//
+// Sampling is demand-driven: the daemon sends nothing while no watch lease is
+// active, and automatically stops once the lease expires. Telemetry frames are
+// best-effort and fire-and-forget; when a connection is congested, newer
+// readings supersede older ones so telemetry never delays control RPCs.
+
+// Controls how much metric detail the daemon collects per sample.
+enum TelemetryDetailLevel {
+  // Defaults to TELEMETRY_DETAIL_LEVEL_FULL for backwards compatibility.
+  TELEMETRY_DETAIL_LEVEL_UNSPECIFIED = 0;
+  // Core CPU, load, memory, swap, disk, network, socket, process, uptime and RTT metrics only;
+  // skips hardware temperature sensors and GPU telemetry for lower overhead.
+  TELEMETRY_DETAIL_LEVEL_SUMMARY = 1;
+  // Full metrics including hardware temperature sensors and GPU telemetry.
+  TELEMETRY_DETAIL_LEVEL_FULL = 2;
+}
+
+// Asks the daemon to sample and send MachineTelemetry frames for the duration
+// of a watch lease. Sent by the service on daemon connections only.
+message TelemetryWatch {
+  // Desired interval between consecutive MachineTelemetry frames. A zero
+  // duration ends sampling immediately; otherwise the daemon clamps it to a
+  // safe operating range.
+  google.protobuf.Duration interval = 1;
+  // How long this watch remains active from receipt. Each subsequent watch
+  // replaces the previous deadline; when it passes, sampling stops.
+  google.protobuf.Duration lease_duration = 2;
+  // When true, the daemon emits a sample immediately if it is transitioning
+  // from idle or has not reported recently.
+  bool immediate = 3;
+  // Desired detail level for sampled frames. Unspecified defaults to FULL.
+  TelemetryDetailLevel detail_level = 4;
+}
+
+// One live resource sample from a machine. Sent by the daemon on its control
+// connection while a TelemetryWatch lease is active.
+message MachineTelemetry {
+  // When the sample was collected on the machine's clock (UTC).
+  google.protobuf.Timestamp observed_at = 1;
+  // Aggregate CPU utilization across all cores, in the range [0, 100].
+  double cpu_percent = 2;
+  // System load averages over 1, 5 and 15 minutes.
+  double load_1 = 3;
+  double load_5 = 4;
+  double load_15 = 5;
+  // Physical memory currently in use, in bytes (total minus available).
+  uint64 memory_used_bytes = 6;
+  // Swap space currently in use, in bytes.
+  uint64 swap_used_bytes = 7;
+  // Disk space currently in use across deduplicated real filesystems, in bytes.
+  uint64 disk_used_bytes = 8;
+  // Aggregate ingress and egress throughput across non-virtual network
+  // interfaces, in bytes per second.
+  uint64 net_rx_bytes_per_sec = 9;
+  uint64 net_tx_bytes_per_sec = 10;
+  // Cumulative ingress and egress traffic since boot across non-virtual
+  // network interfaces, in bytes.
+  uint64 net_rx_total_bytes = 11;
+  uint64 net_tx_total_bytes = 12;
+  // Active IPv4 and IPv6 TCP and UDP socket counts.
+  uint32 tcp_connections = 13;
+  uint32 udp_connections = 14;
+  // Total number of runnable and sleeping tasks on the machine.
+  uint32 process_count = 15;
+  // Elapsed seconds since the machine booted.
+  uint64 uptime_seconds = 16;
+  // Most recent control-connection Ping/Pong round-trip time in milliseconds,
+  // when measured.
+  optional uint32 control_rtt_ms = 17;
+  // Selected hardware temperature sensors, at most 8 readings.
+  repeated TemperatureReading temperatures = 18;
+  // Live GPU telemetry for detected accelerators, at most 16 entries.
+  repeated GpuTelemetry gpus = 19;
+}
+
+// A single hardware temperature sensor reading.
+message TemperatureReading {
+  // Human-readable sensor label, at most 64 characters.
+  string name = 1;
+  // Temperature in degrees Celsius.
+  double celsius = 2;
+}
+
+// Live utilization metrics for one GPU device.
+message GpuTelemetry {
+  // Zero-based index corresponding to HardwareInfo.gpus.
+  uint32 index = 1;
+  // Compute utilization percentage in [0, 100], when reported by the driver.
+  optional double utilization_percent = 2;
+  // Video memory currently in use, in bytes, when reported by the driver.
+  optional uint64 memory_used_bytes = 3;
+  // GPU die temperature in degrees Celsius, when reported by the driver.
+  optional double temperature_celsius = 4;
+}

@@ -86,7 +86,20 @@ info:
       printers and privilege approvals;
     - `leaflow.fleet.controlplane.desktop.v1`: sessions with a graphical backend;
     - `leaflow.fleet.controlplane.tool.v1`: live session tools. Builtin `computer.*` tools are exposed only while
-      the virtual desktop capability is actually available; MCP is a separate source.
+      the virtual desktop capability is actually available; MCP is a separate source;
+    - `leaflow.fleet.controlplane.telemetry.v1`: demand-driven live resource telemetry (CPU, load,
+      memory, swap, disk, network throughput, socket/process counts, latency, and optional
+      temperature/GPU readings).
+
+    ## Live telemetry
+
+    Live resource telemetry is demand-driven and ephemeral: machines sample nothing while nobody is
+    watching, and samples are not persisted historically. A client subscribes to the project-scoped
+    EventBus event `leaflow.fleet.machine.telemetry` and renews a short watch lease with
+    `POST /api/v1/telemetry:watch` (for all machines in the project or a chosen subset) while the
+    monitoring view is visible. Static hardware specifications reported on connect are exposed on
+    `MachineResource.hardware`, and the inferred ISO 3166-1 alpha-2 region code is exposed on
+    `MachineResource.country_code`.
 
     A graphical backend does not require a full desktop environment. When the machine reports
     graphical capability available, terminal logins and commands prepare or reuse the account's
@@ -261,17 +274,154 @@ servers:
 security:
   - bearerAuth: []
 tags:
+  - name: Plan
+  - name: Subscription
   - name: Machine
+  - name: MachineGroup
+  - name: Telemetry
   - name: Enrollment
   - name: Command
-  - name: Account
-  - name: Group
+  - name: Directory
   - name: Session
   - name: Participant
   - name: Privilege
   - name: MCP
   - name: Tool
 paths:
+  /api/v1/plans:
+    get:
+      summary: List available plans
+      description: |-
+        Lists active Fleet plans ordered by rank, including the default free plan and paid plans.
+        Fleet does not store or return prices or currencies; use `billing_plan_id` (and optional
+        `billing_price_ids`) with the Billing API to query live prices, currencies, and checkout
+        previews.
+      operationId: list-plans
+      tags:
+        - Plan
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanList"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/subscription:
+    get:
+      summary: Get project plan subscription and usage
+      description: |-
+        Returns the current project's effective plan, underlying subscription state, and live
+        quota and relay usage. When a project's subscription is suspended due to billing arrears,
+        the effective `plan` falls back to the default plan without deleting existing machines or
+        data.
+      operationId: get-subscription
+      tags:
+        - Subscription
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSubscriptionResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Subscribe a project to a paid plan
+      description: |-
+        Starts a Billing checkout to subscribe the current project to an active paid plan.
+        Requires `fleet:subscription.manage`. Returns 202 with the Checkout Session ID; complete
+        deferred checkout through Billing (where promotion codes and payment methods are applied).
+
+        Fails with:
+        - `PLAN_NOT_FOUND` when `plan_id` does not exist;
+        - `PLAN_NOT_PURCHASABLE` when the plan is the default free plan or inactive;
+        - `SUBSCRIPTION_ALREADY_ACTIVE` (409) when the project already has a pending, active, or
+          suspended subscription.
+      operationId: create-subscription
+      tags:
+        - Subscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSubscriptionRequest"
+      responses:
+        "202":
+          description: Checkout initiated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionCheckoutResponse"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/subscription:change:
+    post:
+      summary: Change the project's paid plan
+      description: |-
+        Starts a Billing modification checkout to switch an active subscription to another active
+        paid plan. Requires `fleet:subscription.manage`. Upgrades (higher rank) default to
+        `immediate`; downgrades (lower rank) default to `period_end`.
+      operationId: change-subscription
+      tags:
+        - Subscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeSubscriptionRequest"
+      responses:
+        "202":
+          description: Plan change checkout initiated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionCheckoutResponse"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/subscription:cancel-change:
+    post:
+      summary: Cancel a pending plan change
+      description: |-
+        Cancels an open or scheduled plan change on the project's active subscription. Requires
+        `fleet:subscription.manage`.
+      operationId: cancel-subscription-change
+      tags:
+        - Subscription
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSubscriptionResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/machines:
     get:
       summary: List machines
@@ -289,6 +439,38 @@ paths:
           schema:
             type: string
             maxLength: 128
+        - name: machine_group_id
+          in: query
+          description: Return only machines belonging to this machine group; cannot be combined with `ungrouped=true`
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: ungrouped
+          in: query
+          description: When true, return only machines that do not belong to any machine group; cannot be combined with `machine_group_id`
+          explode: false
+          schema:
+            type: boolean
+        - name: online
+          in: query
+          description: Return only currently online (`true`) or offline (`false`) machines
+          explode: false
+          schema:
+            type: boolean
+        - name: ids
+          in: query
+          description: Return only machines matching these IDs
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 200
+            uniqueItems: true
+            items:
+              type: string
+              format: uuid
       responses:
         "200":
           description: OK
@@ -296,6 +478,47 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MachineList"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/machines:summary:
+    get:
+      summary: Summarize project machines
+      description: Returns aggregate machine counts and reported static hardware capacity for the current project or a filtered subset.
+      operationId: get-machine-summary
+      tags:
+        - Machine
+      parameters:
+        - name: keyword
+          in: query
+          description: Match the machine name or host name, case-insensitively
+          explode: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: machine_group_id
+          in: query
+          description: Include only machines belonging to this machine group; cannot be combined with `ungrouped=true`
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: ungrouped
+          in: query
+          description: When true, include only machines that do not belong to any machine group; cannot be combined with `machine_group_id`
+          explode: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineSummary"
         default:
           description: Error
           content:
@@ -373,6 +596,311 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/v1/machines/{machineId}/groups:
+    put:
+      summary: Replace a machine's groups
+      description: |-
+        Replaces the set of machine groups that the machine belongs to atomically. A machine may
+        belong to zero, one or multiple groups. Pass an empty list to remove the machine from all
+        groups.
+
+        Requires `fleet:machines.manage` on the machine.
+
+        Fails with:
+        - `MACHINE_NOT_FOUND` when the machine does not exist in the current project;
+        - `MACHINE_GROUP_NOT_FOUND` when any group id does not exist in the current project.
+      operationId: set-machine-groups
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetMachineGroupsRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/machine-groups:
+    get:
+      summary: List machine groups
+      description: |-
+        Returns the machine groups of the current project, ordered by `sort_order` ascending and
+        then `name` ascending.
+      operationId: list-machine-groups
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: keyword
+          in: query
+          description: Match the group name or description, case-insensitively
+          explode: false
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineGroupList"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Create a machine group
+      description: |-
+        Creates a machine group in the current project for organizing machines. A machine may
+        belong to multiple groups. A project may have at most 200 machine groups.
+
+        Requires `fleet:machines.manage`.
+
+        Fails with:
+        - `MACHINE_GROUP_NAME_TAKEN` when another group in the project uses the name;
+        - `MACHINE_GROUP_LIMIT_REACHED` when the project already has 200 machine groups.
+      operationId: create-machine-group
+      tags:
+        - MachineGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMachineGroupRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineGroupResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/machine-groups/{machineGroupId}:
+    get:
+      summary: Get a machine group
+      operationId: get-machine-group
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineGroupId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineGroupResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    patch:
+      summary: Update a machine group
+      description: |-
+        Changes the fields present in the request. Pass `color: null` to clear the color.
+
+        Requires `fleet:machines.manage`.
+
+        Fails with:
+        - `MACHINE_GROUP_NOT_FOUND` when the group does not exist in the current project;
+        - `MACHINE_GROUP_NAME_TAKEN` when another group in the project uses the name.
+      operationId: update-machine-group
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineGroupId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMachineGroupRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineGroupResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: Delete a machine group
+      description: |-
+        Deletes the machine group and detaches all of its machines; the machines themselves are not
+        removed.
+
+        Requires `fleet:machines.manage`.
+      operationId: delete-machine-group
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineGroupId"
+      responses:
+        "204":
+          description: Deleted
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/machine-groups/{machineGroupId}/members:
+    put:
+      summary: Replace the members of a machine group
+      description: |-
+        Replaces the set of machines in the group atomically. Pass an empty list to clear the
+        group.
+
+        Requires `fleet:machines.manage`.
+
+        Fails with:
+        - `MACHINE_GROUP_NOT_FOUND` when the group does not exist in the current project;
+        - `MACHINE_NOT_FOUND` when any machine id does not exist in the current project.
+      operationId: set-machine-group-members
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineGroupId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetMachineGroupMembersRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineGroupResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Add a machine to a machine group
+      description: |-
+        Adds one machine to the group.
+
+        Requires `fleet:machines.manage`.
+
+        Fails with:
+        - `MACHINE_GROUP_NOT_FOUND` when the group does not exist in the current project;
+        - `MACHINE_NOT_FOUND` when the machine does not exist in the current project;
+        - `MACHINE_GROUP_MEMBER_EXISTS` when the machine is already in the group.
+      operationId: add-machine-group-member
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineGroupId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddMachineGroupMemberRequest"
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineGroupResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/machine-groups/{machineGroupId}/members/{machineId}:
+    delete:
+      summary: Remove a machine from a machine group
+      description: |-
+        Removes a machine from the group. Removing a machine that is not in the group succeeds.
+
+        Requires `fleet:machines.manage`.
+      operationId: remove-machine-group-member
+      tags:
+        - MachineGroup
+      parameters:
+        - $ref: "#/components/parameters/MachineGroupId"
+        - $ref: "#/components/parameters/MachineId"
+      responses:
+        "204":
+          description: Removed
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/telemetry:watch:
+    post:
+      summary: Watch live machine telemetry
+      description: |-
+        Starts or renews a short demand-driven telemetry lease for online machines in the current
+        project that advertise `leaflow.fleet.controlplane.telemetry.v1`. Live samples are delivered
+        over the project-scoped EventBus event `leaflow.fleet.machine.telemetry`.
+
+        When `machine_ids` is omitted or empty, all online telemetry-capable machines in the current
+        project are watched; otherwise only the named machines belonging to the current project are
+        watched. Callers should renew periodically while the monitoring view is visible and pause
+        when hidden.
+      operationId: watch-telemetry
+      tags:
+        - Telemetry
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WatchTelemetryRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WatchTelemetryResponse"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/machines/{machineId}/events:
     get:
       summary: List the events of a machine
@@ -413,7 +941,7 @@ paths:
         project, ordered by `username`.
       operationId: list-machine-local-accounts
       tags:
-        - Account
+        - Directory
       parameters:
         - $ref: "#/components/parameters/MachineId"
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
@@ -453,7 +981,7 @@ paths:
         when the local username is not bound on this machine.
       operationId: get-machine-local-account
       tags:
-        - Account
+        - Directory
       parameters:
         - $ref: "#/components/parameters/MachineId"
         - $ref: "#/components/parameters/LocalUsername"
@@ -494,7 +1022,7 @@ paths:
           this machine, with `metadata.username` naming it; remove that binding first.
       operationId: update-machine-local-account
       tags:
-        - Account
+        - Directory
       parameters:
         - $ref: "#/components/parameters/MachineId"
         - $ref: "#/components/parameters/LocalUsername"
@@ -527,7 +1055,7 @@ paths:
         Requires `fleet:machines.login` and `fleet:machines.admin` on the machine.
       operationId: delete-machine-local-account
       tags:
-        - Account
+        - Directory
       parameters:
         - $ref: "#/components/parameters/MachineId"
         - $ref: "#/components/parameters/LocalUsername"
@@ -1575,21 +2103,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/accounts:
+  /api/v1/directory/accounts:
     get:
-      summary: List accounts
+      summary: List directory accounts
       description: |-
-        Returns the accounts of the project's members, ordered by username. A member who has never
-        been able to log in to a machine has no account yet.
-      operationId: list-accounts
+        Returns the directory accounts of the project's members, ordered by username. A member who
+        has never been able to log in to a machine has no directory account yet.
+      operationId: list-directory-accounts
       tags:
-        - Account
+        - Directory
       parameters:
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
         - name: user_id
           in: query
-          description: Return only the account of this member
+          description: Return only the directory account of this member
           explode: false
           schema:
             type: string
@@ -1607,29 +2135,29 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountList"
+                $ref: "#/components/schemas/DirectoryAccountList"
         default:
           description: Error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/accounts/{accountId}:
+  /api/v1/directory/accounts/{directoryAccountId}:
     get:
-      summary: Get an account
-      description: Returns the account of a member of the project.
-      operationId: get-account
+      summary: Get a directory account
+      description: Returns the directory account of a member of the project.
+      operationId: get-directory-account
       tags:
-        - Account
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/DirectoryAccountId"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountResource"
+                $ref: "#/components/schemas/DirectoryAccountResource"
         default:
           description: Error
           content:
@@ -1637,46 +2165,47 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     patch:
-      summary: Update an account
+      summary: Update a directory account
       description: |-
-        Changes the caller's own account, only the fields present in the request. The account is
-        the same in every project, and a new username takes effect on the machines of all of them
-        within about a minute; the uid stays, so files keep their owner.
+        Changes the caller's own directory account, only the fields present in the request. The
+        directory account is the same in every project, and a new username takes effect on the
+        machines of all of them shortly after; the uid stays, so files keep their owner.
 
         Fails with:
-        - `ACCOUNT_NOT_OWNED` when the account is another member's;
-        - `DIRECTORY_NAME_TAKEN` when another account or a group uses the username.
-      operationId: update-account
+        - `DIRECTORY_ACCOUNT_NOT_OWNED` when the directory account is another member's;
+        - `DIRECTORY_NAME_TAKEN` when another directory account or a directory group uses the
+          username.
+      operationId: update-directory-account
       tags:
-        - Account
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/DirectoryAccountId"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateAccountRequest"
+              $ref: "#/components/schemas/UpdateDirectoryAccountRequest"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountResource"
+                $ref: "#/components/schemas/DirectoryAccountResource"
         default:
           description: Error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/groups:
+  /api/v1/directory/groups:
     get:
-      summary: List groups
+      summary: List directory groups
       description: Returns the groups of the project's directory, ordered by name.
-      operationId: list-groups
+      operationId: list-directory-groups
       tags:
-        - Group
+        - Directory
       parameters:
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
@@ -1686,7 +2215,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/GroupList"
+                $ref: "#/components/schemas/DirectoryGroupList"
         default:
           description: Error
           content:
@@ -1694,51 +2223,52 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     post:
-      summary: Create a group
+      summary: Create a directory group
       description: |-
-        Creates a group in the project's directory. It reaches the machines within about a minute.
+        Creates a group in the project's directory. Machines resolve it on demand as soon as it is
+        created.
 
-        Fails with `DIRECTORY_NAME_TAKEN` when an account, or another group of the project, uses the
-        name.
+        Fails with `DIRECTORY_NAME_TAKEN` when a directory account, or another directory group of
+        the project, uses the name.
 
         Requires `fleet:directory.manage`.
-      operationId: create-group
+      operationId: create-directory-group
       tags:
-        - Group
+        - Directory
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateGroupRequest"
+              $ref: "#/components/schemas/CreateDirectoryGroupRequest"
       responses:
         "201":
           description: Created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/GroupResource"
+                $ref: "#/components/schemas/DirectoryGroupResource"
         default:
           description: Error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/groups/{groupId}:
+  /api/v1/directory/groups/{directoryGroupId}:
     get:
-      summary: Get a group
-      operationId: get-group
+      summary: Get a directory group
+      operationId: get-directory-group
       tags:
-        - Group
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/DirectoryGroupId"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/GroupResource"
+                $ref: "#/components/schemas/DirectoryGroupResource"
         default:
           description: Error
           content:
@@ -1746,30 +2276,30 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     patch:
-      summary: Rename a group
+      summary: Rename a directory group
       description: |-
         The gid stays, so files keep their group. Fails with `DIRECTORY_NAME_TAKEN` as for creating
-        a group.
+        a directory group.
 
         Requires `fleet:directory.manage`.
-      operationId: update-group
+      operationId: update-directory-group
       tags:
-        - Group
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/DirectoryGroupId"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateGroupRequest"
+              $ref: "#/components/schemas/UpdateDirectoryGroupRequest"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/GroupResource"
+                $ref: "#/components/schemas/DirectoryGroupResource"
         default:
           description: Error
           content:
@@ -1777,17 +2307,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     delete:
-      summary: Delete a group
+      summary: Delete a directory group
       description: |-
-        Removes the group from the directory. Machines stop resolving it within about a minute;
-        files keep its gid.
+        Removes the group from the directory. Machines stop resolving it once cached entries are
+        invalidated; files keep its gid.
 
         Requires `fleet:directory.manage`.
-      operationId: delete-group
+      operationId: delete-directory-group
       tags:
-        - Group
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/DirectoryGroupId"
       responses:
         "204":
           description: Deleted
@@ -1797,15 +2327,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/groups/{groupId}/members:
+  /api/v1/directory/groups/{directoryGroupId}/members:
     get:
-      summary: List the members of a group
-      description: Returns the accounts in the group, ordered by username.
-      operationId: list-group-members
+      summary: List the members of a directory group
+      description: Returns the directory accounts in the group, ordered by username.
+      operationId: list-directory-group-members
       tags:
-        - Group
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/DirectoryGroupId"
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -1814,7 +2344,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountList"
+                $ref: "#/components/schemas/DirectoryAccountList"
         default:
           description: Error
           content:
@@ -1822,49 +2352,49 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     post:
-      summary: Add an account to a group
+      summary: Add a directory account to a directory group
       description: |-
-        The account must be a member's. Fails with `GROUP_MEMBER_EXISTS` when the account is
-        already in the group.
+        The directory account must be a member's. Fails with `DIRECTORY_GROUP_MEMBER_EXISTS` when
+        the directory account is already in the group.
 
         Requires `fleet:directory.manage`.
-      operationId: create-group-member
+      operationId: create-directory-group-member
       tags:
-        - Group
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/GroupId"
+        - $ref: "#/components/parameters/DirectoryGroupId"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateGroupMemberRequest"
+              $ref: "#/components/schemas/CreateDirectoryGroupMemberRequest"
       responses:
         "201":
           description: Added
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountResource"
+                $ref: "#/components/schemas/DirectoryAccountResource"
         default:
           description: Error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/groups/{groupId}/members/{accountId}:
+  /api/v1/directory/groups/{directoryGroupId}/members/{directoryAccountId}:
     delete:
-      summary: Remove an account from a group
+      summary: Remove a directory account from a directory group
       description: |-
-        Removing an account that is not in the group succeeds.
+        Removing a directory account that is not in the group succeeds.
 
         Requires `fleet:directory.manage`.
-      operationId: delete-group-member
+      operationId: delete-directory-group-member
       tags:
-        - Group
+        - Directory
       parameters:
-        - $ref: "#/components/parameters/GroupId"
-        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/DirectoryGroupId"
+        - $ref: "#/components/parameters/DirectoryAccountId"
       responses:
         "204":
           description: Removed
@@ -2075,12 +2605,28 @@ paths:
 
         Fails with:
         - `SESSION_CLOSED` when the session has ended;
-        - `SESSION_ACCESS_DENIED` when the caller may not join the session.
+        - `SESSION_ACCESS_DENIED` when the caller may not join the session;
+        - `RELAY_DESKTOP_NOT_ALLOWED` when `relay=true` on a graphical session whose plan does not
+          permit relayed graphical sessions;
+        - `RELAY_QUOTA_EXCEEDED` when `relay=true` and the project or account exhausted its relay
+          allowance;
+        - `RELAY_CONCURRENCY_LIMIT_REACHED` when `relay=true` and the project reached its active
+          relayed connection limit.
       operationId: get-session-rtc-configuration
       tags:
         - Participant
       parameters:
         - $ref: "#/components/parameters/SessionId"
+        - name: relay
+          in: query
+          description: |-
+            When false (default), returns STUN-only servers for direct peer-to-peer connectivity.
+            When true, validates the project's relay allowance and returns TURN relay servers with
+            `ice_transport_policy=relay`.
+          explode: false
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: OK
@@ -2529,6 +3075,13 @@ components:
       schema:
         type: string
         format: uuid
+    MachineGroupId:
+      name: machineGroupId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     LocalUsername:
       name: username
       in: path
@@ -2565,15 +3118,15 @@ components:
       schema:
         type: string
         format: uuid
-    AccountId:
-      name: accountId
+    DirectoryAccountId:
+      name: directoryAccountId
       in: path
       required: true
       schema:
         type: string
         format: uuid
-    GroupId:
-      name: groupId
+    DirectoryGroupId:
+      name: directoryGroupId
       in: path
       required: true
       schema:
@@ -2651,6 +3204,7 @@ components:
         - features
         - agent_version
         - directory_synced
+        - machine_group_ids
         - created_at
         - updated_at
       properties:
@@ -2692,6 +3246,19 @@ components:
         directory_synced:
           description: The machine serves the project's current directory
           type: boolean
+        machine_group_ids:
+          description: The machine groups this machine belongs to; empty when ungrouped
+          type: array
+          items:
+            type: string
+            format: uuid
+        country_code:
+          description: Inferred ISO 3166-1 alpha-2 country code of the machine's connection address; omitted when unknown
+          type: string
+          pattern: "^[A-Z]{2}$"
+        hardware:
+          description: Static hardware inventory last reported by the machine; omitted when unreported
+          $ref: "#/components/schemas/MachineHardware"
         created_at:
           description: When the machine was added to the project
           type: string
@@ -2699,6 +3266,270 @@ components:
         updated_at:
           type: string
           format: date-time
+      additionalProperties: false
+    MachineGpu:
+      type: object
+      required:
+        - name
+        - memory_total_bytes
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        memory_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+      additionalProperties: false
+    MachineHardware:
+      type: object
+      required:
+        - cpu_model
+        - cpu_cores
+        - memory_total_bytes
+        - swap_total_bytes
+        - disk_total_bytes
+        - virtualization
+        - gpus
+      properties:
+        cpu_model:
+          type: string
+          maxLength: 255
+        cpu_cores:
+          type: integer
+          format: int32
+          minimum: 0
+        cpu_physical_cores:
+          type: integer
+          format: int32
+          minimum: 0
+        memory_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        swap_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        disk_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        virtualization:
+          type: string
+          maxLength: 64
+        gpus:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/MachineGpu"
+        booted_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+    TelemetryDetailLevel:
+      description: Metric detail level requested for watched telemetry samples
+      type: string
+      enum:
+        - summary
+        - full
+    WatchTelemetryRequest:
+      type: object
+      properties:
+        machine_ids:
+          description: Optional subset of machine IDs in the current project to watch; omitted or empty watches all machines in the project
+          type: array
+          maxItems: 200
+          items:
+            type: string
+            format: uuid
+        interval_ms:
+          description: Desired sampling interval in milliseconds; defaults to 2000
+          type: integer
+          format: int32
+          minimum: 1000
+          maximum: 60000
+        detail_level:
+          description: Desired metric detail level; "summary" omits hardware temperature sensors and GPU telemetry for lower overhead, "full" includes them. Defaults to "full".
+          $ref: "#/components/schemas/TelemetryDetailLevel"
+      additionalProperties: false
+    WatchTelemetryResponse:
+      type: object
+      required:
+        - interval_ms
+        - lease_expires_at
+      properties:
+        interval_ms:
+          description: Effective sampling interval in milliseconds
+          type: integer
+          format: int32
+          minimum: 1000
+          maximum: 60000
+        lease_expires_at:
+          description: When the watch lease expires unless renewed (RFC3339 UTC)
+          type: string
+          format: date-time
+      additionalProperties: false
+    MachineGroupColor:
+      description: Optional color token for displaying a machine group in the console
+      type: string
+      enum:
+        - slate
+        - red
+        - orange
+        - amber
+        - emerald
+        - cyan
+        - blue
+        - violet
+        - pink
+    MachineGroupResource:
+      type: object
+      required:
+        - id
+        - name
+        - description
+        - color
+        - sort_order
+        - machine_count
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 255
+        color:
+          description: Display color token; null when unset
+          oneOf:
+            - $ref: "#/components/schemas/MachineGroupColor"
+            - type: "null"
+        sort_order:
+          description: Lower values appear earlier in group lists
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 1000000
+        machine_count:
+          description: Number of machines currently in this group
+          type: integer
+          format: int64
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+    MachineGroupList:
+      type: object
+      required:
+        - items
+        - total_count
+        - page
+        - page_size
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MachineGroupResource"
+        total_count:
+          type: integer
+          format: int64
+          minimum: 0
+        page:
+          type: integer
+          format: int64
+          minimum: 1
+        page_size:
+          type: integer
+          format: int64
+          minimum: 1
+      additionalProperties: false
+    CreateMachineGroupRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 255
+        color:
+          oneOf:
+            - $ref: "#/components/schemas/MachineGroupColor"
+            - type: "null"
+        sort_order:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 1000000
+      additionalProperties: false
+    UpdateMachineGroupRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 255
+        color:
+          oneOf:
+            - $ref: "#/components/schemas/MachineGroupColor"
+            - type: "null"
+        sort_order:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 1000000
+      additionalProperties: false
+    SetMachineGroupMembersRequest:
+      type: object
+      required:
+        - machine_ids
+      properties:
+        machine_ids:
+          description: Complete list of machines that should belong to the group
+          type: array
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+      additionalProperties: false
+    AddMachineGroupMemberRequest:
+      type: object
+      required:
+        - machine_id
+      properties:
+        machine_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    SetMachineGroupsRequest:
+      type: object
+      required:
+        - machine_group_ids
+      properties:
+        machine_group_ids:
+          description: Complete list of machine groups that the machine should belong to
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
       additionalProperties: false
     FeatureState:
       description: "`available` can be used now. `unavailable` is installed but cannot be used, as `reason` says."
@@ -2752,6 +3583,47 @@ components:
           type: integer
           format: int64
           minimum: 1
+      additionalProperties: false
+    MachineSummary:
+      type: object
+      required:
+        - total_count
+        - online_count
+        - offline_count
+        - ungrouped_count
+        - total_cpu_cores
+        - total_memory_bytes
+      properties:
+        total_count:
+          description: Total number of matching machines
+          type: integer
+          format: int64
+          minimum: 0
+        online_count:
+          description: Number of matching machines currently online
+          type: integer
+          format: int64
+          minimum: 0
+        offline_count:
+          description: Number of matching machines currently offline
+          type: integer
+          format: int64
+          minimum: 0
+        ungrouped_count:
+          description: Number of matching machines not assigned to any machine group
+          type: integer
+          format: int64
+          minimum: 0
+        total_cpu_cores:
+          description: Sum of reported logical CPU cores across matching machines
+          type: integer
+          format: int64
+          minimum: 0
+        total_memory_bytes:
+          description: Sum of reported total physical memory in bytes across matching machines
+          type: integer
+          format: int64
+          minimum: 0
       additionalProperties: false
     MachineEventType:
       description: |-
@@ -3026,7 +3898,7 @@ components:
       minLength: 1
       maxLength: 32
       pattern: "^[a-z_][a-z0-9_-]*$"
-    AccountResource:
+    DirectoryAccountResource:
       type: object
       required:
         - id
@@ -3054,7 +3926,7 @@ components:
           type: integer
           format: int64
         gid:
-          description: The id of the account's own group, which has its username as name
+          description: The id of the directory account's own group, which has its username as name
           type: integer
           format: int64
         display_name:
@@ -3065,7 +3937,7 @@ components:
         shell:
           type: string
         groups:
-          description: The names of the project's groups the account is in, besides its own
+          description: The names of the project's directory groups the account is in, besides its own
           type: array
           items:
             type: string
@@ -3076,7 +3948,7 @@ components:
           type: string
           format: date-time
       additionalProperties: false
-    AccountList:
+    DirectoryAccountList:
       type: object
       required:
         - items
@@ -3087,7 +3959,7 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/AccountResource"
+            $ref: "#/components/schemas/DirectoryAccountResource"
         total_count:
           type: integer
           format: int64
@@ -3101,7 +3973,7 @@ components:
           format: int64
           minimum: 1
       additionalProperties: false
-    UpdateAccountRequest:
+    UpdateDirectoryAccountRequest:
       type: object
       properties:
         username:
@@ -3119,7 +3991,7 @@ components:
         - id
         - machine_id
         - username
-        - account_id
+        - directory_account_id
         - user
         - created_at
         - updated_at
@@ -3133,8 +4005,8 @@ components:
         username:
           description: The existing local login name on the machine (`/etc/passwd`)
           type: string
-        account_id:
-          description: The bound member's account id
+        directory_account_id:
+          description: The bound member's directory account id
           type: string
           format: uuid
         user:
@@ -3181,7 +4053,7 @@ components:
           type: string
           format: uuid
       additionalProperties: false
-    GroupResource:
+    DirectoryGroupResource:
       type: object
       required:
         - id
@@ -3211,7 +4083,7 @@ components:
           type: string
           format: date-time
       additionalProperties: false
-    GroupList:
+    DirectoryGroupList:
       type: object
       required:
         - items
@@ -3222,7 +4094,7 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/GroupResource"
+            $ref: "#/components/schemas/DirectoryGroupResource"
         total_count:
           type: integer
           format: int64
@@ -3236,7 +4108,7 @@ components:
           format: int64
           minimum: 1
       additionalProperties: false
-    CreateGroupRequest:
+    CreateDirectoryGroupRequest:
       type: object
       required:
         - name
@@ -3244,7 +4116,7 @@ components:
         name:
           $ref: "#/components/schemas/DirectoryName"
       additionalProperties: false
-    UpdateGroupRequest:
+    UpdateDirectoryGroupRequest:
       type: object
       required:
         - name
@@ -3252,12 +4124,12 @@ components:
         name:
           $ref: "#/components/schemas/DirectoryName"
       additionalProperties: false
-    CreateGroupMemberRequest:
+    CreateDirectoryGroupMemberRequest:
       type: object
       required:
-        - account_id
+        - directory_account_id
       properties:
-        account_id:
+        directory_account_id:
           type: string
           format: uuid
       additionalProperties: false
@@ -4653,6 +5525,12 @@ components:
             so far; it holds ICE credentials, so never log it
           type: string
           maxLength: 65536
+        relay:
+          description: |-
+            When false (default), uses direct STUN-only connectivity and rejects relay ICE
+            candidates. When true, uses a TURN relay and consumes the project's relay allowance.
+          type: boolean
+          default: false
       additionalProperties: false
     CreatePeerConnectionRequest:
       type: object
@@ -4665,6 +5543,12 @@ components:
             far; it holds ICE credentials, so never log it
           type: string
           maxLength: 65536
+        relay:
+          description: |-
+            When false (default), uses direct STUN-only connectivity and rejects relay ICE
+            candidates. When true, uses a TURN relay and consumes the project's relay allowance.
+          type: boolean
+          default: false
       additionalProperties: false
     CreatePeerConnectionCandidatesRequest:
       type: object
@@ -4688,4 +5572,435 @@ components:
           type: string
           format: byte
           maxLength: 262144
+      additionalProperties: false
+    CheckoutOptions:
+      $ref: ../../billing/type/v1/checkout.yaml#/components/schemas/CheckoutOptions
+    PlanQuotas:
+      description: Capability switches and quota limits enforced for a Fleet plan. Null limits mean unlimited.
+      type: object
+      required:
+        - max_machines
+        - max_machine_groups
+        - max_participants_per_session
+        - max_sessions_per_account
+        - max_directory_groups
+        - port_forward_allowed
+        - unattended_registration_allowed
+        - automatic_privilege_review_allowed
+        - relay_minutes_per_month
+        - relay_max_session_minutes
+        - max_concurrent_relay_sessions
+        - relay_files_allowed
+        - relay_max_file_size_bytes
+        - relay_desktop_allowed
+        - relay_ports_allowed
+        - relay_desktop_max_bitrate_kbps
+        - relay_desktop_max_fps
+        - retention_days
+      properties:
+        max_machines:
+          description: Maximum machines in a project; null means unlimited.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+        max_machine_groups:
+          description: Maximum machine groups in a project; null means unlimited.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+        max_participants_per_session:
+          description: Maximum concurrent participants in a single session.
+          type: integer
+          format: int32
+          minimum: 1
+        max_sessions_per_account:
+          description: Maximum concurrent open sessions per user on one machine.
+          type: integer
+          format: int32
+          minimum: 1
+        max_directory_groups:
+          description: Maximum directory groups in a project; null means unlimited.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+        port_forward_allowed:
+          description: Whether loopback port forwarding and Unix socket direct dial (used by web IDE and port preview) are allowed.
+          type: boolean
+        unattended_registration_allowed:
+          description: Whether creating unattended machine registration tokens through the tenant API is allowed.
+          type: boolean
+        automatic_privilege_review_allowed:
+          description: Whether AI automatic privilege review mode is allowed on project machines.
+          type: boolean
+        relay_minutes_per_month:
+          description: Monthly TURN relay allowance in minutes; 0 disables relay, null means unlimited.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 0
+        relay_max_session_minutes:
+          description: Maximum duration in minutes of a single relayed connection; null means unlimited per connection.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+        max_concurrent_relay_sessions:
+          description: Maximum concurrent relayed connections in a project; 0 means unlimited.
+          type: integer
+          format: int32
+          minimum: 0
+        relay_files_allowed:
+          description: Whether file transfer and browsing are allowed over relayed connections.
+          type: boolean
+        relay_max_file_size_bytes:
+          description: Maximum size in bytes of a single regular file transferred over a relayed connection; null means unlimited.
+          type:
+            - integer
+            - "null"
+          format: int64
+          minimum: 1
+        relay_desktop_allowed:
+          description: Whether graphical desktop or seamless sessions are allowed over relayed connections.
+          type: boolean
+        relay_ports_allowed:
+          description: Whether port forwarding is allowed over relayed connections (also requires `port_forward_allowed`).
+          type: boolean
+        relay_desktop_max_bitrate_kbps:
+          description: Sustained graphical bitrate cap in kbps over relayed connections; null means uncapped.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+        relay_desktop_max_fps:
+          description: Maximum graphical frame rate over relayed connections; null means uncapped.
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+        retention_days:
+          description: Number of days machine events, privilege requests, and registrations are retained.
+          type: integer
+          format: int32
+          minimum: 1
+      additionalProperties: false
+    PlanResource:
+      description: |-
+        A Fleet plan tier. Prices and currencies are managed exclusively in Billing; query Billing
+        using `billing_plan_id` (and optional `billing_price_ids`).
+      type: object
+      required:
+        - id
+        - lookup_key
+        - name
+        - description
+        - rank
+        - is_default
+        - billing_plan_id
+        - billing_price_ids
+        - billing_feature_key
+        - quotas
+      properties:
+        id:
+          type: string
+          format: uuid
+        lookup_key:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        rank:
+          type: integer
+          format: int32
+        is_default:
+          type: boolean
+        billing_plan_id:
+          description: Billing Plan ID for paid plans; null for the default free plan.
+          type:
+            - string
+            - "null"
+          format: uuid
+        billing_price_ids:
+          description: Optional curated Billing Price IDs associated with this plan; when empty, query Billing for all active prices of `billing_plan_id`.
+          type: array
+          items:
+            type: string
+            format: uuid
+        billing_feature_key:
+          description: Optional Billing Feature lookup key mapped to this plan; null when unmapped.
+          type:
+            - string
+            - "null"
+        quotas:
+          $ref: "#/components/schemas/PlanQuotas"
+      additionalProperties: false
+    PlanList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanResource"
+      additionalProperties: false
+    SubscriptionStatus:
+      type: string
+      enum:
+        - free
+        - pending
+        - active
+        - suspended
+        - failed
+        - ended
+    SubscriptionEntitlementSource:
+      type: string
+      enum:
+        - default
+        - subscription
+        - grant
+    SubscriptionFailureReason:
+      type:
+        - string
+        - "null"
+      enum:
+        - checkout_expired
+        - order_declined
+        - order_canceled
+        - order_expired
+        - null
+    PlanChangeEffective:
+      type: string
+      enum:
+        - immediate
+        - period_end
+    PendingSubscriptionChange:
+      type: object
+      required:
+        - plan_id
+        - checkout_session_id
+        - order_id
+        - effective
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        effective:
+          $ref: "#/components/schemas/PlanChangeEffective"
+      additionalProperties: false
+    ProjectUsage:
+      type: object
+      required:
+        - machines_used
+        - machine_groups_used
+        - directory_groups_used
+        - relay_used_seconds
+        - relay_limit_seconds
+        - relay_reset_at
+        - active_relay_sessions
+        - user_free_relay_used_seconds
+      properties:
+        machines_used:
+          type: integer
+          format: int32
+          minimum: 0
+        machine_groups_used:
+          type: integer
+          format: int32
+          minimum: 0
+        directory_groups_used:
+          type: integer
+          format: int32
+          minimum: 0
+        relay_used_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        relay_limit_seconds:
+          description: Monthly relay limit in seconds for the effective plan; null means unlimited.
+          type:
+            - integer
+            - "null"
+          format: int64
+          minimum: 0
+        relay_reset_at:
+          description: Start of the next UTC month when monthly relay usage resets.
+          type: string
+          format: date-time
+        active_relay_sessions:
+          type: integer
+          format: int32
+          minimum: 0
+        user_free_relay_used_seconds:
+          description: Calling user's monthly free-tier relay usage across all free projects in seconds; null when the project is on a paid plan.
+          type:
+            - integer
+            - "null"
+          format: int64
+          minimum: 0
+      additionalProperties: false
+    ProjectSubscriptionResource:
+      type: object
+      required:
+        - status
+        - entitlement_source
+        - plan
+        - subscribed_plan_id
+        - billing_plan_id
+        - subscription_id
+        - checkout_session_id
+        - order_id
+        - failure_reason
+        - activated_at
+        - ended_at
+        - current_period_end
+        - effective_until
+        - usage
+      properties:
+        status:
+          $ref: "#/components/schemas/SubscriptionStatus"
+        entitlement_source:
+          $ref: "#/components/schemas/SubscriptionEntitlementSource"
+        plan:
+          $ref: "#/components/schemas/PlanResource"
+        subscribed_plan_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        billing_plan_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        subscription_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        checkout_session_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        failure_reason:
+          $ref: "#/components/schemas/SubscriptionFailureReason"
+        activated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        ended_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        current_period_end:
+          type:
+            - string
+            - "null"
+          format: date-time
+        effective_until:
+          type:
+            - string
+            - "null"
+          format: date-time
+        pending_change:
+          $ref: "#/components/schemas/PendingSubscriptionChange"
+        usage:
+          $ref: "#/components/schemas/ProjectUsage"
+      additionalProperties: false
+    SubscriptionBillingInterval:
+      type: string
+      enum:
+        - month
+        - year
+    CreateSubscriptionRequest:
+      type: object
+      required:
+        - plan_id
+      properties:
+        plan_id:
+          description: Fleet plan ID from `list-plans`.
+          type: string
+          format: uuid
+        price_id:
+          description: Optional Billing Price ID chosen for the plan; when omitted, `interval` and `interval_count` select the active recurring price in the billing account currency.
+          type: string
+          format: uuid
+        interval:
+          $ref: "#/components/schemas/SubscriptionBillingInterval"
+          default: month
+        interval_count:
+          type: integer
+          format: int32
+          minimum: 1
+          default: 1
+        checkout:
+          $ref: "#/components/schemas/CheckoutOptions"
+      additionalProperties: false
+    ChangeSubscriptionRequest:
+      type: object
+      required:
+        - plan_id
+      properties:
+        plan_id:
+          description: Target Fleet plan ID from `list-plans`.
+          type: string
+          format: uuid
+        price_id:
+          description: Optional Billing Price ID for the target plan.
+          type: string
+          format: uuid
+        interval:
+          $ref: "#/components/schemas/SubscriptionBillingInterval"
+        interval_count:
+          type: integer
+          format: int32
+          minimum: 1
+        effective:
+          $ref: "#/components/schemas/PlanChangeEffective"
+        checkout:
+          $ref: "#/components/schemas/CheckoutOptions"
+      additionalProperties: false
+    SubscriptionCheckoutResponse:
+      type: object
+      required:
+        - subscription
+        - checkout_session_id
+        - order_id
+      properties:
+        subscription:
+          $ref: "#/components/schemas/ProjectSubscriptionResource"
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
       additionalProperties: false
