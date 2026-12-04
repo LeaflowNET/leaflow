@@ -79,8 +79,8 @@ paths:
 
         `auto_renew` is refused with 409 `BILLING_SUBSCRIPTION_AUTO_RENEW_INACTIVE` for a pending or provisioning
         subscription, 409 `BILLING_SUBSCRIPTION_AUTO_RENEW_FIXED` for a subscription with only metered items, which
-        continues until it is canceled, and 409 `BILLING_SUBSCRIPTION_OPERATION_PENDING` with `meta.cancellation_id`
-        while a cancellation of the whole subscription is open: creating it turned renewal off, and withdrawing it does
+        continues until it is canceled, and 409 `BILLING_SUBSCRIPTION_OPERATION_PENDING` with `meta.cancellation_session_id`
+        while an active cancellation session of the whole subscription exists: confirming it turned renewal off, and withdrawing it does
         not turn renewal back on. Open to the owner of the subscription's current billing account and to members of its
         project with the project permission `billing:finance.manage`.
       operationId: update-subscription
@@ -110,41 +110,6 @@ paths:
       responses:
         "204":
           description: Hidden from subscription reads; financial history is kept.
-        default:
-          $ref: ./openapi.yaml#/components/responses/Error
-  /api/v1/subscriptions/{subscriptionId}:cancel:
-    parameters:
-      - $ref: ./openapi.yaml#/components/parameters/SubscriptionId
-    post:
-      summary: Cancel subscription
-      description: |-
-        Requests cancellation of every continuing item of the subscription on their agreed terms, with the same rules
-        as creating a cancellation, the monthly refund quota and its 422 `BILLING_CANCELLATION_REFUND_QUOTA_EXCEEDED`
-        included. Give the `proration_date` and `refundable_amount` of preview-cancellation for these items. Open to
-        the owner of the subscription's current billing account and to members of its project with the project
-        permission `billing:finance.manage`.
-
-        Immediate cancellation asks the owning service to release the resources now; period-end cancellation keeps the
-        subscription in service until its current term ends. The subscription becomes canceled when the service
-        confirms the release; follow the returned cancellation. To cancel some items, or items released together across
-        subscriptions, use create-cancellation; pending or provisioning purchases are canceled through their order.
-        Repeating the request while the cancellation is open returns it.
-      operationId: cancel-subscription
-      tags:
-        - subscriptions
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CancelSubscriptionRequest"
-      responses:
-        "202":
-          description: Cancellation requested; cleanup and any refund can still be pending.
-          content:
-            application/json:
-              schema:
-                $ref: ./cancellations.yaml#/components/schemas/Cancellation
         default:
           $ref: ./openapi.yaml#/components/responses/Error
   /api/v1/subscriptions/{subscriptionId}:renew:
@@ -215,28 +180,6 @@ paths:
           $ref: ./openapi.yaml#/components/responses/Error
 components:
   schemas:
-    CancelSubscriptionRequest:
-      type: object
-      properties:
-        mode:
-          $ref: ../../billing/type/v1/cancellation.yaml#/components/schemas/CancellationMode
-        proration_date:
-          description: For immediate cancellation, the preview's `proration_date`, the whole second the refund is computed as of. Now when omitted.
-          type: string
-          format: date-time
-        expected_refundable_amount:
-          description: The preview's `refundable_amount`, including an explicit zero.
-          allOf:
-            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
-            - type: string
-              pattern: ^[0-9]{1,15}([.][0-9]{1,10})?$
-        reason:
-          type: string
-          maxLength: 1024
-      required:
-        - mode
-        - expected_refundable_amount
-      additionalProperties: false
     ScheduledChange:
       description: "The next accepted period-end change of the item: the target terms, applied at effective_at."
       type: object
@@ -501,10 +444,26 @@ components:
         short_rate_multiplier:
           description: Refund policy `short_rate` only, as on the price bought.
           type: string
-        short_rate_threshold_seconds:
+        short_rate_threshold_interval:
+          description: Refund policy `short_rate` only, as on the price bought.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/PolicyInterval
+        short_rate_threshold_interval_count:
           description: Refund policy `short_rate` only, as on the price bought.
           type: integer
-          format: int64
+          minimum: 1
+        cooling_off_interval:
+          description: Cooling-off window unit on the subscription item.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/PolicyInterval
+        cooling_off_interval_count:
+          description: Cooling-off window length on the subscription item.
+          type: integer
+          minimum: 1
+        cooling_off_scope:
+          description: Which service periods receive a cooling-off window.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/CoolingOffScope
         list_amount:
           description: "Licensed recurring only, the frozen reference amount preserved by renewal at the agreed amount; see the order item."
           type: string
@@ -527,8 +486,8 @@ components:
           description: The order item that created it.
           type: string
           format: uuid
-        cancellation:
-          $ref: ./cancellations.yaml#/components/schemas/SubscriptionItemCancellation
+        cancellation_session:
+          $ref: ./cancellation-sessions.yaml#/components/schemas/SubscriptionItemCancellationSession
         scheduled_change:
           description: The accepted period-end change scheduled for this item; null when there is none.
           oneOf:
@@ -549,6 +508,23 @@ components:
             - string
             - "null"
           format: date-time
+        cooling_off_until:
+          description: End of the cooling-off window for the current or latest service period; null when none applies.
+          type:
+            - string
+            - "null"
+          format: date-time
+        cooling_off_revoked_at:
+          description: When the cooling-off window for the current or latest service period was revoked; null otherwise.
+          type:
+            - string
+            - "null"
+          format: date-time
+        cooling_off_revocation_reason:
+          description: Why the cooling-off window for the current or latest service period was revoked; null otherwise.
+          oneOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/CoolingOffRevocationReason
+            - type: "null"
       required:
         - id
         - subscription_id
@@ -706,10 +682,26 @@ components:
         short_rate_multiplier:
           description: Refund policy `short_rate` only.
           type: string
-        short_rate_threshold_seconds:
+        short_rate_threshold_interval:
+          description: Refund policy `short_rate` only.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/PolicyInterval
+        short_rate_threshold_interval_count:
           description: Refund policy `short_rate` only.
           type: integer
-          format: int64
+          minimum: 1
+        cooling_off_interval:
+          description: Cooling-off window unit for this renewal option.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/PolicyInterval
+        cooling_off_interval_count:
+          description: Cooling-off window length for this renewal option.
+          type: integer
+          minimum: 1
+        cooling_off_scope:
+          description: Cooling-off scope for this renewal option.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/CoolingOffScope
       required:
         - subscription_item_id
         - price_id

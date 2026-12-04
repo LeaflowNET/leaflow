@@ -203,11 +203,12 @@ paths:
 
 
         While subscription items pay for the instance (those in its `release_set`), deleting it cancels them rather
-        than being refused: Compute creates one Billing cancellation for the whole set and answers with it in `cancellation`.
-        `cancellation_mode` chooses when: `immediate` cancels the set now, a licensed item being refunded under
-        its terms, and `period_end` keeps the instance working until `scheduled_at` and releases it then. Volumes
-        and elastic IPs kept after the release keep their items, and the subscription continues with them. Asking
-        again while that cancellation is pending answers with it again, whatever mode is asked for."
+        than being refused: `cancellation_execution` chooses whether Compute creates and confirms a Billing
+        Cancellation Session at once (`automatic`, the default) or opens one in `open` status (`deferred`) so the
+        customer can preview both modes and confirm in Billing. Either way, the session is returned in
+        `cancellation_session`. In `deferred` execution, `return_url` is saved on the session.
+        Volumes and elastic IPs kept after the release keep their items, and the subscription continues with them.
+        Asking again while a cancellation session is active answers with it again."
       operationId: delete-instance
       tags:
         - instances
@@ -217,14 +218,17 @@ paths:
           required: true
           schema:
             $ref: ./identifiers.yaml#/components/schemas/InstanceId
-        - $ref: ./openapi.yaml#/components/parameters/CancellationMode
+        - $ref: ./openapi.yaml#/components/parameters/CancellationExecution
+        - $ref: ./openapi.yaml#/components/parameters/ReturnUrl
       responses:
         "409":
           $ref: ./openapi.yaml#/components/responses/Conflict
         "202":
           description:
             Release was accepted. Without a subscription item the instance is `deleting` until it is
-            released, and `cancellation` is null.
+            released, and `cancellation_session` is null. When subscription items pay for it,
+            `cancellation_session` holds the created or opened session (`requested`/`scheduled` for `automatic`,
+            `open` for `deferred`).
           content:
             application/json:
               schema:
@@ -918,22 +922,22 @@ components:
   schemas:
     DeleteInstanceResponseBody:
       description:
-        The instance as it is when the deletion is accepted, and the Billing cancellation that releases
-        it when subscription items pay for it.
+        The instance as it is when the deletion is accepted, and the Billing Cancellation Session created or opened
+        when subscription items pay for it.
       type: object
       properties:
         instance:
           $ref: "#/components/schemas/Instance"
-        cancellation:
+        cancellation_session:
           description:
-            The cancellation Compute created for the instance's subscription items; null when none pays
+            The Billing Cancellation Session for the instance's subscription items; null when no subscription item pays
             for it.
           oneOf:
             - type: "null"
-            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellation
+            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellationSession
       required:
         - instance
-        - cancellation
+        - cancellation_session
       additionalProperties: false
     Instance:
       type: object

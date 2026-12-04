@@ -141,7 +141,7 @@ paths:
         accepted while its status is `pending`.\n\nQuota capacity and storage metering are released only
         after cleanup is confirmed.\n\n\
         A resource whose purchase still awaits checkout or payment is refused with `COMPUTE_PURCHASE_PENDING`; `meta.checkout_session_id` names its Checkout Session and `meta.order_id` its order once checkout created one. Expire the session or cancel the order in Billing instead. A subscribed resource is
-        released through its subscription cancellation.\n\nWhile subscription items pay for the private image (those in its `release_set`), deleting it cancels them rather than being refused: Compute creates one Billing cancellation for the whole set and answers with it in `cancellation`. `cancellation_mode` chooses when: `immediate` cancels the set now, a licensed item being refunded under its terms, and `period_end` keeps the private image working until `scheduled_at` and releases it then. Asking again while that cancellation is pending answers with it again, whatever mode is asked for."
+        released through its subscription cancellation.\n\nWhile subscription items pay for the private image (those in its `release_set`), deleting it cancels them rather than being refused: `cancellation_execution` chooses whether Compute creates and confirms a Billing Cancellation Session at once (`automatic`, the default) or opens one in `open` status (`deferred`) so the customer can preview both modes and confirm in Billing. Either way, the session is returned in `cancellation_session`. In `deferred` execution, `return_url` is saved on the session. Asking again while a cancellation session is active answers with it again."
       operationId: delete-private-image
       tags:
         - private-images
@@ -151,12 +151,13 @@ paths:
           required: true
           schema:
             $ref: ./identifiers.yaml#/components/schemas/ImageId
-        - $ref: ./openapi.yaml#/components/parameters/CancellationMode
+        - $ref: ./openapi.yaml#/components/parameters/CancellationExecution
+        - $ref: ./openapi.yaml#/components/parameters/ReturnUrl
       responses:
         "409":
           $ref: ./openapi.yaml#/components/responses/Conflict
         "202":
-          description: Deletion was accepted. Without a subscription the image is `deleting` until it is deleted, and `cancellation` is null.
+          description: Deletion was accepted. Without a subscription the image is `deleting` until it is deleted, and `cancellation_session` is null. When subscription items pay for it, `cancellation_session` holds the created or opened session (`requested`/`scheduled` for `automatic`, `open` for `deferred`).
           content:
             application/json:
               schema:
@@ -171,20 +172,20 @@ components:
   schemas:
     DeletePrivateImageResponseBody:
       description:
-        The private image as it is when the deletion is accepted, and the Billing cancellation that releases it when
-        subscription items pay for it.
+        The private image as it is when the deletion is accepted, and the Billing Cancellation Session created or
+        opened when subscription items pay for it.
       type: object
       properties:
         private_image:
           $ref: "#/components/schemas/PrivateImageResource"
-        cancellation:
-          description: The cancellation Compute created for the private image's subscription items; null when none pays for it.
+        cancellation_session:
+          description: The Billing Cancellation Session for the private image's subscription items; null when no subscription item pays for it.
           oneOf:
             - type: "null"
-            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellation
+            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellationSession
       required:
         - private_image
-        - cancellation
+        - cancellation_session
       additionalProperties: false
     PrivateImageResource:
       description:
