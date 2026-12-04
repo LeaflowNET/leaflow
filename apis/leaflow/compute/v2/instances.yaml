@@ -17,6 +17,7 @@ paths:
             description: A label to filter by, written as `key:value`
             type: string
             maxLength: 128
+        - $ref: ./openapi.yaml#/components/parameters/SubscriptionIds
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -187,28 +188,31 @@ paths:
                 $ref: ../../type/v1/error.yaml#/components/schemas/Error
     delete:
       summary: Release an instance
-      description:
-        "The boot volume is deleted with the instance, and **snapshots created from the boot volume are
-        deleted with it**. Data volumes are detached and kept, and their snapshots and backups are unaffected. The
-        primary network interface is released with the instance.
-
+      description: |-
+        Immediately releases the instance. The boot volume is deleted with the instance when its `on_instance_release`
+        is `delete` (the default for new boot volumes), and **snapshots created from a deleted boot volume are deleted
+        with it**; an existing boot volume supplied at launch is always detached and kept. Attached data volumes with
+        `on_instance_release` set to `delete` are deleted with the instance (together with their snapshots); attached
+        data volumes with `on_instance_release` set to `detach` (the default) are detached and kept, and their
+        snapshots and backups are unaffected. The primary network interface is released with the instance when created
+        with it, or detached and kept when an existing interface was supplied.
 
         An instance being captured as a private image cannot be released. Wait for the capture to finish, or delete
         that image first.
-
 
         Refused with `COMPUTE_PURCHASE_PENDING` while the purchase that created it still awaits checkout or payment;
         `meta.checkout_session_id` names its Checkout Session and `meta.order_id` its order once checkout created
         one. Expire the session or cancel the order in Billing instead.
 
-
-        While subscription items pay for the instance (those in its `release_set`), deleting it cancels them rather
-        than being refused: `cancellation_execution` chooses whether Compute creates and confirms a Billing
-        Cancellation Session at once (`automatic`, the default) or opens one in `open` status (`deferred`) so the
-        customer can preview both modes and confirm in Billing. Either way, the session is returned in
-        `cancellation_session`. In `deferred` execution, `return_url` is saved on the session.
-        Volumes and elastic IPs kept after the release keep their items, and the subscription continues with them.
-        Asking again while a cancellation session is active answers with it again."
+        While subscription items pay for the instance and attached volumes deleted with it (those in its
+        `release_set`), deleting it immediately starts a Billing cancellation for those items, transitions the
+        instance to `deleting`, and returns the Billing cancellation ID in `cancellation_id`. To preview refundable
+        amounts first, call Billing's `preview-cancellation` with the items in `release_set`. Refused with 422
+        `BILLING_EARLY_CANCELLATION_DISALLOWED`, `BILLING_REFUND_QUOTA_EXCEEDED`, or
+        `BILLING_COOLING_OFF_QUOTA_EXCEEDED` when Billing disallows early cancellation or the account's refund quota
+        is exceeded; to stop future renewals without canceling early, turn off `auto_renew` on the subscription in
+        Billing. Volumes and elastic IPs kept after the release keep their items, and the subscription continues with
+        them. Repeating the request while deletion is in progress returns the same `cancellation_id`.
       operationId: delete-instance
       tags:
         - instances
@@ -218,17 +222,14 @@ paths:
           required: true
           schema:
             $ref: ./identifiers.yaml#/components/schemas/InstanceId
-        - $ref: ./openapi.yaml#/components/parameters/CancellationExecution
-        - $ref: ./openapi.yaml#/components/parameters/ReturnUrl
       responses:
         "409":
           $ref: ./openapi.yaml#/components/responses/Conflict
         "202":
           description:
-            Release was accepted. Without a subscription item the instance is `deleting` until it is
-            released, and `cancellation_session` is null. When subscription items pay for it,
-            `cancellation_session` holds the created or opened session (`requested`/`scheduled` for `automatic`,
-            `open` for `deferred`).
+            Release was accepted. The instance is `deleting` until it is released. `cancellation_id` names the Billing
+            cancellation started for the subscription items in `release_set`, or null when no subscription item pays
+            for it.
           content:
             application/json:
               schema:
@@ -922,22 +923,23 @@ components:
   schemas:
     DeleteInstanceResponseBody:
       description:
-        The instance as it is when the deletion is accepted, and the Billing Cancellation Session created or opened
-        when subscription items pay for it.
+        The instance as it is when the deletion is accepted, and the Billing cancellation ID when subscription items
+        pay for it.
       type: object
       properties:
         instance:
           $ref: "#/components/schemas/Instance"
-        cancellation_session:
+        cancellation_id:
           description:
-            The Billing Cancellation Session for the instance's subscription items; null when no subscription item pays
-            for it.
-          oneOf:
-            - type: "null"
-            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellationSession
+            The Billing cancellation ID started for the instance's subscription items; null when no subscription item
+            pays for it.
+          type:
+            - string
+            - "null"
+          format: uuid
       required:
         - instance
-        - cancellation_session
+        - cancellation_id
       additionalProperties: false
     Instance:
       type: object
@@ -1569,6 +1571,10 @@ components:
           image: "#/components/schemas/NewBootVolume"
           volume: "#/components/schemas/ExistingBootVolume"
     ExistingBootVolume:
+      description: |-
+        An existing boot volume supplied at launch. It retains its own Billing subscription and always uses
+        `on_instance_release: detach`. Separately billed prepaid volumes (whose `subscription_id` differs from the
+        instance's) only allow `on_instance_release: detach` (422 if `delete` is requested).
       type: object
       properties:
         type:
@@ -1679,13 +1685,13 @@ components:
           minimum: 1
         on_instance_release:
           description:
-            What releasing the instance does to this volume. `delete` deletes it with the instance; `detach`
-            keeps it, still billed on its own terms, for you to attach elsewhere or delete.
+            What releasing the instance does to this volume. `detach` (the default) keeps it, still billed on its own
+            terms, for you to attach elsewhere or delete; `delete` deletes it together with the instance.
           type: string
           enum:
             - delete
             - detach
-          default: delete
+          default: detach
         billing:
           description:
             The selected Billing price for this component. Required even when joining an existing subscription;

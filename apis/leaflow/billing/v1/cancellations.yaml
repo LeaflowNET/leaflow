@@ -1,0 +1,725 @@
+paths:
+  /api/v1/cancellations:
+    get:
+      summary: List cancellations
+      description: |-
+        Cancellations of your billing accounts, newest first; members of a project list its cancellations with
+        `project_ids`. Filter by `subscription_item_id` and `status=releasing` to find an item's in-progress
+        cancellation, or by `subscription_id` for every item of a subscription.
+      operationId: list-cancellations
+      tags:
+        - cancellations
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - $ref: ./openapi.yaml#/components/parameters/AccountIdQuery
+        - $ref: ./openapi.yaml#/components/parameters/ProjectIdsQuery
+        - name: product_id
+          in: query
+          required: false
+          description: Only cancellations belonging to this service.
+          schema:
+            $ref: ./products.yaml#/components/schemas/ProductId
+        - name: subscription_id
+          in: query
+          required: false
+          description: Only cancellations that include an item of this subscription.
+          schema:
+            type: string
+            format: uuid
+        - name: subscription_item_id
+          in: query
+          required: false
+          description: Only cancellations that include this subscription item.
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          description: |-
+            Only cancellations in these statuses; omit for every status. Comma-separated, for example
+            `status=releasing,completed`.
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 3
+            uniqueItems: true
+            items:
+              $ref: ../type/v1/cancellation.yaml#/components/schemas/CancellationStatus
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancellationList"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/cancellations:preview:
+    query:
+      summary: Preview a cancellation
+      description: |-
+        Stateless preview of an immediate cancellation for these subscription items, per item and in total. Nothing is
+        canceled, ended, locked, or refunded. To cancel, delete or disable the resource through the service that owns
+        it; to stop future renewals without canceling early, turn off `auto_renew` on the subscription. Open to the
+        owner of the items' current billing account and to members of their project.
+
+        Refused with:
+
+        - 400 `BILLING_CANCELLATION_INVALID` when `items` is invalid (`meta.field`), or the items do not share one
+          service, project, account, and currency;
+        - 409 `BILLING_CANCELLATION_CONFLICT` when an item is not serving or has ended;
+        - 409 `BILLING_SUBSCRIPTION_OPERATION_PENDING` when an item already has an in-progress cancellation
+          (`meta.cancellation_id`), its subscription is being reclaimed (`meta.reason` `reclaim_requested`), or the
+          item has a paid change waiting to switch (`meta.order_id`);
+        - 409 `BILLING_ORDER_PAYMENT_IN_FLIGHT` while an online renewal payment for one of their subscriptions is in
+          progress;
+        - 422 `BILLING_CANCELLATION_TERMS_UNSET` when a licensed item has no early cancellation terms
+          (`meta.subscription_item_id`).
+
+        Policy and quota restrictions are reported with HTTP 200, `cancelable: false`, and `unavailable_reason` instead
+        of failing the request. When immediate cancellation hits the monthly refund quota (`refund_quota_exceeded`) or
+        the annual cooling-off quota (`cooling_off_quota_exceeded`), quota cost and `refund` amounts are still
+        returned.
+      operationId: preview-cancellation
+      tags:
+        - cancellations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancellationPreviewRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancellationPreview"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /api/v1/cancellations/{cancellationId}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/CancellationId
+    get:
+      summary: Get a cancellation
+      description: |-
+        Returns a cancellation with its lifecycle timestamps, per-item release status, and settled refund splits. Open
+        to the user who requested the cancellation, the owner of its current billing account, and members of its
+        project with the project permission `billing:finance.manage`.
+      operationId: get-cancellation
+      tags:
+        - cancellations
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cancellation"
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+components:
+  schemas:
+    CancellationOrigin:
+      description: Who requested the cancellation; `project_deletion` means the project was deleted.
+      type: string
+      enum:
+        - customer
+        - operator
+        - project_deletion
+    CancellationItemInput:
+      description: One subscription item to preview canceling, each at most once.
+      type: object
+      properties:
+        subscription_item_id:
+          type: string
+          format: uuid
+      required:
+        - subscription_item_id
+      additionalProperties: false
+    CancellationPreviewRequest:
+      description: |-
+        Subscription items to preview canceling immediately together. Refused with 409
+        `BILLING_SUBSCRIPTION_OPERATION_PENDING` when an item already has an in-progress cancellation
+        (`meta.cancellation_id`), its subscription is being reclaimed (`meta.reason` `reclaim_requested`), or the item
+        has a paid change waiting to switch (`meta.order_id`).
+      type: object
+      properties:
+        items:
+          description: The items to cancel together, all of one service, including every item released with a resource.
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/CancellationItemInput"
+      required:
+        - items
+      additionalProperties: false
+    CancellationUnavailableReason:
+      description: |-
+        Why immediate cancellation cannot proceed for these items right now:
+
+        - `early_cancellation_disallowed`: a licensed item's agreed `early_cancellation_policy` is `disallowed` while
+          its paid period remains (and no active cooling-off window overrides it). Turn off `auto_renew` on the
+          subscription to prevent renewal at term end.
+        - `refund_quota_exceeded`: `refund_quota_cost` exceeds `refund_quota.remaining`; `proration_date`,
+          `refund_quota_cost`, and `refund` are still returned.
+        - `cooling_off_quota_exceeded`: `cooling_off_quota_cost` exceeds `cooling_off_quota.remaining` for an item
+          whose agreed `early_cancellation_policy` is `disallowed`; `proration_date`, `cooling_off_quota_cost`, and
+          `refund` are still returned.
+      type: string
+      enum:
+        - early_cancellation_disallowed
+        - refund_quota_exceeded
+        - cooling_off_quota_exceeded
+    CancellationPreview:
+      description: |-
+        Stateless immediate-cancellation preview for the requested items as of `proration_date`. To cancel, delete or
+        disable the resource through the service that owns it; to stop future renewals without canceling early, turn
+        off `auto_renew` on the subscription.
+      type: object
+      properties:
+        billing_account_id:
+          description: The billing account that currently pays for these items and whose refund quotas apply.
+          type: integer
+          format: int64
+        currency:
+          type: string
+        cancelable:
+          description: Whether immediate cancellation is currently allowed for these items.
+          type: boolean
+        unavailable_reason:
+          description: Present when `cancelable` is false; explains why immediate cancellation is unavailable.
+          allOf:
+            - $ref: "#/components/schemas/CancellationUnavailableReason"
+        proration_date:
+          description: The second the preview and refund breakdown are computed as of.
+          type: string
+          format: date-time
+        refund_quota:
+          $ref: "#/components/schemas/RefundQuota"
+        refund_quota_cost:
+          description: How much of the monthly refund quota canceling these items would use, one for every subscription with a refund above zero. Zero when nothing is refunded.
+          type: integer
+          minimum: 0
+        cooling_off_quota:
+          description: How many subscriptions the billing account may cancel under cooling-off in the current UTC calendar year, before the previewed cancellation. Absent when cooling-off refunds are not limited.
+          allOf:
+            - $ref: "#/components/schemas/RefundQuota"
+        cooling_off_quota_cost:
+          description: How much of the annual cooling-off quota canceling these items would use.
+          type: integer
+          minimum: 0
+        refund:
+          description: Present when `cancelable` is true, or when `unavailable_reason` is `refund_quota_exceeded` or `cooling_off_quota_exceeded`.
+          allOf:
+            - $ref: "#/components/schemas/CancellationPreviewRefund"
+        items:
+          description: Details of each subscription item in the previewed set, in request order.
+          type: array
+          items:
+            $ref: "#/components/schemas/CancellationPreviewItem"
+      required:
+        - billing_account_id
+        - currency
+        - cancelable
+        - proration_date
+        - items
+      additionalProperties: false
+    CancellationPreviewRefund:
+      description: |-
+        Total and per-item refund amounts for the previewed immediate cancellation.
+
+        - `unused_amount`: before tax, the amount paid for the current periods in proportion to the time remaining.
+        - `short_rate_surcharge_amount`: before tax, the part of `forfeited_amount` due to the short rate of the
+          refund policy.
+        - `refundable_amount`: what is returned the way it was paid, tax included; `refund_amount` plus
+          `credit_amount`.
+        - `refund_amount`: the part returned to the balance or the payment method.
+        - `credit_amount`: the part restored to the credit grants that paid.
+        - `tax_amount`: the tax included in `refundable_amount`.
+        - `forfeited_amount`: before tax, the part of `unused_amount` the refund terms do not return.
+        - `setup_refund_amount`: before tax, the setup charge refunded under cooling-off or full refund terms.
+
+        Metered and one-time items show zero; their usage until release is charged as usual.
+      type: object
+      properties:
+        unused_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        short_rate_surcharge_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        refundable_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        refund_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        credit_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        forfeited_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        setup_refund_amount:
+          description: Before tax, the setup charge refunded under cooling-off or full refund terms.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        items:
+          description: Per-item refund amounts, in the same order as `CancellationPreview.items`.
+          type: array
+          items:
+            $ref: "#/components/schemas/CancellationPreviewRefundItem"
+      required:
+        - unused_amount
+        - short_rate_surcharge_amount
+        - refundable_amount
+        - refund_amount
+        - credit_amount
+        - tax_amount
+        - forfeited_amount
+        - setup_refund_amount
+        - items
+      additionalProperties: false
+    CancellationPreviewRefundItem:
+      description: Refund amounts for one subscription item under the previewed immediate cancellation.
+      type: object
+      properties:
+        subscription_item_id:
+          type: string
+          format: uuid
+        unused_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        short_rate_surcharge_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        refundable_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        refund_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        credit_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        forfeited_amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        setup_refund_amount:
+          description: Before tax, the setup charge refunded for this item under cooling-off or full refund terms.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        cooling_off_applied:
+          description: Whether a cooling-off window applies to this item.
+          type: boolean
+        applied_refund_policy:
+          description: The refund policy that applies to this item.
+          allOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/AppliedRefundPolicy
+      required:
+        - subscription_item_id
+        - unused_amount
+        - short_rate_surcharge_amount
+        - refundable_amount
+        - refund_amount
+        - credit_amount
+        - tax_amount
+        - forfeited_amount
+        - setup_refund_amount
+        - cooling_off_applied
+        - applied_refund_policy
+      additionalProperties: false
+    RefundQuota:
+      description: How many subscriptions the billing account may end early with a refund in the current UTC calendar period, before the previewed cancellation. Absent when refunds are not limited.
+      type: object
+      properties:
+        limit:
+          description: The quota for the period.
+          type: integer
+          minimum: 1
+        used:
+          description: Used so far in the period, without the previewed cancellation.
+          type: integer
+          minimum: 0
+        remaining:
+          description: Left in the period before the previewed cancellation; `limit` minus `used`, never below zero.
+          type: integer
+          minimum: 0
+        reset_at:
+          description: When the next period begins and `used` starts again from zero.
+          type: string
+          format: date-time
+      required:
+        - limit
+        - used
+        - remaining
+        - reset_at
+      additionalProperties: false
+    CancellationPreviewItem:
+      description: Details of one subscription item in the previewed cancellation.
+      type: object
+      properties:
+        subscription_item_id:
+          type: string
+          format: uuid
+        subscription_id:
+          description: The subscription the item belongs to.
+          type: string
+          format: uuid
+        plan_id:
+          type: string
+          format: uuid
+        plan_name:
+          type: string
+        project:
+          description: The project and its current name. Absent or null for an account-level purchase or when the project cannot be read.
+          oneOf:
+            - $ref: ../../type/v1/identity.yaml#/components/schemas/NamedIdentity
+            - type: "null"
+        type:
+          $ref: ./prices.yaml#/components/schemas/PriceType
+        usage_type:
+          $ref: ./prices.yaml#/components/schemas/UsageType
+        auto_renew:
+          description: Whether the item's subscription renews automatically now. Starting a cancellation covering every continuing item of the subscription turns automatic renewal off; if the owning service aborts the cancellation (`canceled`), automatic renewal returns to true for a subscription with only metered items and stays off for one with licensed items.
+          type: boolean
+        early_cancellation_policy:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
+        current_term_end:
+          description: End of the item's subscription's current paid or trial period. Absent for items without a paid term.
+          type: string
+          format: date-time
+        trial_end:
+          description: End of the active free trial while the item's subscription is trialing; absent otherwise.
+          type: string
+          format: date-time
+        cooling_off_until:
+          description: End of the item's cooling-off window for the current service period; null or absent when none applies.
+          type:
+            - string
+            - "null"
+          format: date-time
+        cooling_off_status:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/CoolingOffStatus
+        cooling_off_revoked_at:
+          description: When the cooling-off window for the current service period was revoked; null or absent otherwise.
+          type:
+            - string
+            - "null"
+          format: date-time
+        cooling_off_revocation_reason:
+          description: Why the cooling-off window for the current service period was revoked; null or absent otherwise.
+          oneOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/CoolingOffRevocationReason
+            - type: "null"
+      required:
+        - subscription_item_id
+        - subscription_id
+        - plan_id
+        - plan_name
+        - type
+        - usage_type
+        - auto_renew
+        - cooling_off_status
+      additionalProperties: false
+    Cancellation:
+      description: |-
+        Immediate cancellation record for a set of subscription items of one service, started and driven by the owning
+        service (or an operator or project deletion). Starts in `releasing` and transitions to `completed` once release
+        finishes or `canceled` if aborted before any destructive release began.
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        product_id:
+          $ref: ./products.yaml#/components/schemas/ProductId
+        billing_account_id:
+          description: "The billing account paying for these items: the purchasing account of an account-level purchase, or the project's linked account."
+          type: integer
+          format: int64
+        account:
+          $ref: ./accounts.yaml#/components/schemas/AccountIdentity
+        project_id:
+          description: The project the items belong to, or null for an account-level subscription.
+          type:
+            - string
+            - "null"
+          format: uuid
+        project:
+          description: The project and its current name. Null when `project_id` is, or when the project cannot be read.
+          oneOf:
+            - $ref: ../../type/v1/identity.yaml#/components/schemas/NamedIdentity
+            - type: "null"
+        currency:
+          type: string
+        origin:
+          $ref: "#/components/schemas/CancellationOrigin"
+        requested_by:
+          type: string
+        reason:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/CancellationStatus
+        proration_date:
+          description: The second the refund is computed as of.
+          type: string
+          format: date-time
+        refund_policy:
+          description: Read-only operator override refund policy applied to this cancellation in place of each item's own, or null when each item uses its own policy.
+          oneOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/CancellationRefundPolicy
+            - type: "null"
+        refund_quota_cost:
+          description: Monthly refund quota units charged for this cancellation; 0 when `canceled` or not applicable.
+          type: integer
+          minimum: 0
+        cooling_off_quota_cost:
+          description: Annual cooling-off quota units charged for this cancellation; 0 when `canceled` or not applicable.
+          type: integer
+          minimum: 0
+        failure_code:
+          description: Diagnostic code if release failed or stalled while `releasing`, or abort code if `canceled`. Null otherwise.
+          type:
+            - string
+            - "null"
+        effective_at:
+          description: When service ended, as confirmed by the owning service; null until completed.
+          type:
+            - string
+            - "null"
+          format: date-time
+        requested_at:
+          description: When the cancellation was requested and confirmed.
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        canceled_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CancellationItem"
+      required:
+        - id
+        - product_id
+        - billing_account_id
+        - account
+        - project_id
+        - project
+        - currency
+        - origin
+        - requested_by
+        - reason
+        - status
+        - proration_date
+        - refund_policy
+        - refund_quota_cost
+        - cooling_off_quota_cost
+        - failure_code
+        - effective_at
+        - requested_at
+        - created_at
+        - completed_at
+        - canceled_at
+        - items
+      additionalProperties: false
+    CancellationItem:
+      description: One subscription item included in a cancellation.
+      type: object
+      properties:
+        id:
+          description: The item's entry in the cancellation, matching `SubscriptionItem.cancellation.id`.
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 0
+        subscription_item_id:
+          type: string
+          format: uuid
+        subscription_id:
+          description: The subscription the item belongs to.
+          type: string
+          format: uuid
+        plan_id:
+          type: string
+          format: uuid
+        plan_name:
+          type: string
+        type:
+          $ref: ./prices.yaml#/components/schemas/PriceType
+        usage_type:
+          description: |-
+            When the cancellation covers every continuing item of a subscription, starting it turned the subscription's
+            automatic renewal off; aborting it (`canceled`) turns renewal back on for a subscription with only
+            `metered` items and leaves it off for one with `licensed` items.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/UsageType
+        status:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/CancellationStatus
+        cooling_off_applied:
+          description: Whether a cooling-off window applied to this item, granting an immediate full refund.
+          type: boolean
+        applied_refund_policy:
+          description: The refund policy that actually applied to this item.
+          allOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/AppliedRefundPolicy
+        effective_at:
+          description: When the service ended, as confirmed by the service that provides it; null until completed.
+          type:
+            - string
+            - "null"
+          format: date-time
+        completed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        canceled_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        failure_code:
+          description: Diagnostic code if release failed or stalled while `releasing`, or abort code if `canceled`. Null otherwise.
+          type:
+            - string
+            - "null"
+        balance_amount:
+          description: Present with `completed`. The part of the refund returned to the account balance; null otherwise.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        credit_amount:
+          description: Present with `completed`. The part restored to the credit grants that paid; null otherwise.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        gateway_amount:
+          description: Present with `completed`. The part returned to the payment method it was paid with; null otherwise.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+      required:
+        - id
+        - position
+        - subscription_item_id
+        - subscription_id
+        - plan_id
+        - plan_name
+        - type
+        - usage_type
+        - status
+        - cooling_off_applied
+        - applied_refund_policy
+        - effective_at
+        - completed_at
+        - canceled_at
+        - failure_code
+        - balance_amount
+        - credit_amount
+        - gateway_amount
+      additionalProperties: false
+    CancellationList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Cancellation"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    SubscriptionItemCancellation:
+      description: |-
+        The latest cancellation including the subscription item, with this item's entry: `id` is the cancellation item
+        entry (`CancellationItem.id`) and `cancellation_id` is the cancellation (`Cancellation.id`). `effective_at` is
+        the confirmed end of service.
+      type: object
+      properties:
+        id:
+          description: The cancellation item entry ID (`CancellationItem.id`).
+          type: string
+          format: uuid
+        cancellation_id:
+          description: The cancellation this entry belongs to, with the other items released together.
+          type: string
+          format: uuid
+        subscription_item_id:
+          type: string
+          format: uuid
+        status:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/CancellationStatus
+        reason:
+          type:
+            - string
+            - "null"
+        requested_at:
+          description: When the cancellation was requested and confirmed.
+          type: string
+          format: date-time
+        proration_date:
+          description: The second the refund is computed as of.
+          type: string
+          format: date-time
+        effective_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        completed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        canceled_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        refund_policy:
+          oneOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/CancellationRefundPolicy
+            - type: "null"
+        cooling_off_applied:
+          description: Whether a cooling-off window applied to this item.
+          type: boolean
+        applied_refund_policy:
+          description: The refund policy that actually applied to this item.
+          allOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/AppliedRefundPolicy
+        failure_code:
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - cancellation_id
+        - subscription_item_id
+        - status
+        - reason
+        - requested_at
+        - proration_date
+        - effective_at
+        - completed_at
+        - canceled_at
+        - refund_policy
+        - cooling_off_applied
+        - applied_refund_policy
+        - failure_code
+      additionalProperties: false

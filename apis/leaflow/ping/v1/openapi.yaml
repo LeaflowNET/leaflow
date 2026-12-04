@@ -1,0 +1,2810 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Ping API
+  version: 1.0.0
+  description: |-
+    Project-scoped global network probing, private probe node fleet management, retained probe
+    runs, multi-dimensional observation analytics, and scheduled continuous monitors.
+
+    ## Authentication & Authorization
+
+    Every request carries an IAM scoped token (`bearerAuth`). Neither the path nor the headers
+    carry a `project_id`: the active project is asserted by the token.
+
+    Read operations require a valid project scoped token only. Write operations enforce project
+    permissions:
+    - `ping:node.create` — create node registration tokens and approve/deny pairing enrollments.
+    - `ping:node.write` — update or delete project private nodes (supports per-node resource scope).
+    - `ping:observation.write` — persist live dispatches, label or delete retained probe runs.
+    - `ping:monitor.write` — create, update, pause, resume, or delete scheduled monitors.
+
+    ## Automatic Network & Location Detection
+
+    A node's geographic location (`location`), egress IPs, ASN, ISP name, and carrier associations
+    (`network`) are automatically determined by the platform from the agent's verified egress IP
+    addresses and refreshed whenever egress IPs change. Neither project members nor node
+    contributors can manually override location, ASN, ISP, or carrier metadata.
+
+    ## Private Targets & Isolation
+
+    Project private nodes are visible and schedulable exclusively within the owning project.
+    Probing private, loopback, or link-local ranges requires both project-level enablement on the
+    node (`allow_private_targets: true`) and local opt-in on the agent, and is rejected with 422
+    `PRIVATE_TARGET_MIXED_SCOPE` if any public node is included in the same dispatch.
+servers:
+  - url: https://ping.leaflow.cloud
+    description: Leaflow Cloud Project Ping API
+security:
+  - bearerAuth: []
+tags:
+  - name: Project Nodes
+    description: Manage private project probe nodes and inspect available public nodes.
+  - name: Project Enrollment
+    description: One-time registration tokens and pairing-code enrollment for private nodes.
+  - name: Project Dispatches
+    description: Project-isolated live network probing across private and public nodes.
+  - name: Probe Runs
+    description: Retained probe run snapshots and full sample playback.
+  - name: Observations
+    description: Multi-dimensional latency, packet-loss, and regional/carrier map analytics.
+  - name: Monitors
+    description: Scheduled continuous probing monitors for ongoing observation.
+paths:
+  /api/v1/nodes:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1nodes
+  /api/v1/nodes/geo:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1nodes~1geo
+  /api/v1/nodes/{nodeId}:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1nodes~1{nodeId}
+  /api/v1/carriers:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1carriers
+  /api/v1/node-registrations:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1node-registrations
+  /api/v1/node-registrations/{registrationId}:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1node-registrations~1{registrationId}
+  /api/v1/enrollments:find:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1enrollments:find
+  /api/v1/enrollments/{enrollmentId}:approve:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1enrollments~1{enrollmentId}:approve
+  /api/v1/enrollments/{enrollmentId}:deny:
+    $ref: ./nodes.yaml#/paths/~1api~1v1~1enrollments~1{enrollmentId}:deny
+  /api/v1/dispatches:preflight:
+    $ref: ./dispatches.yaml#/paths/~1api~1v1~1dispatches:preflight
+  /api/v1/dispatches:
+    $ref: ./dispatches.yaml#/paths/~1api~1v1~1dispatches
+  /api/v1/dispatches/{dispatchId}:heartbeat:
+    $ref: ./dispatches.yaml#/paths/~1api~1v1~1dispatches~1{dispatchId}:heartbeat
+  /api/v1/dispatches/{dispatchId}:close:
+    $ref: ./dispatches.yaml#/paths/~1api~1v1~1dispatches~1{dispatchId}:close
+  /api/v1/dispatches/{dispatchId}/samples:
+    $ref: ./dispatches.yaml#/paths/~1api~1v1~1dispatches~1{dispatchId}~1samples
+  /api/v1/probe-runs:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1probe-runs
+  /api/v1/probe-runs/{runId}:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1probe-runs~1{runId}
+  /api/v1/observations/timeseries:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1observations~1timeseries
+  /api/v1/observations/map:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1observations~1map
+  /api/v1/observations/breakdown:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1observations~1breakdown
+  /api/v1/monitors:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1monitors
+  /api/v1/monitors/{monitorId}:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1monitors~1{monitorId}
+  /api/v1/monitors/{monitorId}:pause:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1monitors~1{monitorId}:pause
+  /api/v1/monitors/{monitorId}:resume:
+    $ref: ./observations.yaml#/paths/~1api~1v1~1monitors~1{monitorId}:resume
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  parameters:
+    NodeIdPath:
+      name: nodeId
+      in: path
+      required: true
+      description: Node ULID identifier.
+      schema:
+        type: string
+        minLength: 26
+        maxLength: 26
+    RegistrationIdPath:
+      name: registrationId
+      in: path
+      required: true
+      description: Node registration UUID.
+      schema:
+        type: string
+        format: uuid
+    EnrollmentIdPath:
+      name: enrollmentId
+      in: path
+      required: true
+      description: Pending enrollment UUID.
+      schema:
+        type: string
+        format: uuid
+    DispatchIdPath:
+      name: dispatchId
+      in: path
+      required: true
+      description: 16-character lowercase hexadecimal dispatch identifier.
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{16}$"
+    RunIdPath:
+      name: runId
+      in: path
+      required: true
+      description: Retained probe run identifier.
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{16}$"
+    MonitorIdPath:
+      name: monitorId
+      in: path
+      required: true
+      description: Scheduled monitor UUID.
+      schema:
+        type: string
+        format: uuid
+    PairingCodeQuery:
+      name: pairing_code
+      in: query
+      required: true
+      description: Pairing code shown on the agent terminal, such as `7K2QM-9XWTD`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 32
+    ScopesQuery:
+      name: scopes
+      in: query
+      required: false
+      description: Filter by one or more node scopes (comma-separated, e.g. `project,official`).
+      style: form
+      explode: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 3
+        uniqueItems: true
+        items:
+          $ref: "#/components/schemas/NodeScope"
+    ContinentCodeQuery:
+      name: continent_code
+      in: query
+      required: false
+      schema:
+        type: string
+        minLength: 2
+        maxLength: 2
+    CountryCodeQuery:
+      name: country_code
+      in: query
+      required: false
+      schema:
+        type: string
+        minLength: 2
+        maxLength: 2
+    RegionCodeQuery:
+      name: region_code
+      in: query
+      required: false
+      description: ISO 3166-2 subdivision code (e.g. `CN-GD`).
+      schema:
+        type: string
+        minLength: 2
+        maxLength: 16
+    CarrierCodeQuery:
+      name: carrier_code
+      in: query
+      required: false
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    NetworkTypeQuery:
+      name: network_type
+      in: query
+      required: false
+      description: Filter nodes by automatically detected network classification.
+      schema:
+        $ref: "#/components/schemas/NetworkType"
+    TagQuery:
+      name: tag
+      in: query
+      required: false
+      description: Filter project private nodes carrying this tag (`key` or `key=value`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    ProbeTypeQuery:
+      name: probe_type
+      in: query
+      required: false
+      schema:
+        $ref: "#/components/schemas/ProbeType"
+    OnlineQuery:
+      name: online
+      in: query
+      required: false
+      schema:
+        type: boolean
+    SchedulableOnlyQuery:
+      name: schedulable_only
+      in: query
+      required: false
+      schema:
+        type: boolean
+    TargetQuery:
+      name: target
+      in: query
+      required: false
+      description: Exact canonical target filter.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+    LabelQuery:
+      name: label
+      in: query
+      required: false
+      description: Substring filter on probe run label.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    FromQuery:
+      name: from
+      in: query
+      required: false
+      description: Inclusive lower timestamp bound (RFC 3339).
+      schema:
+        type: string
+        format: date-time
+    ToQuery:
+      name: to
+      in: query
+      required: false
+      description: Exclusive upper timestamp bound (RFC 3339).
+      schema:
+        type: string
+        format: date-time
+    FromRequiredQuery:
+      name: from
+      in: query
+      required: true
+      description: Inclusive lower timestamp bound (RFC 3339).
+      schema:
+        type: string
+        format: date-time
+    ToRequiredQuery:
+      name: to
+      in: query
+      required: true
+      description: Exclusive upper timestamp bound (RFC 3339).
+      schema:
+        type: string
+        format: date-time
+    BucketQuery:
+      name: bucket
+      in: query
+      required: false
+      description: Aggregation time bucket interval. Defaults automatically based on `[from, to)` span.
+      schema:
+        $ref: "#/components/schemas/TimeBucket"
+    MonitorIdQuery:
+      name: monitor_id
+      in: query
+      required: false
+      description: Restrict observations to a specific scheduled monitor.
+      schema:
+        type: string
+        format: uuid
+    NodeIdsQuery:
+      name: node_ids
+      in: query
+      required: false
+      description: Comma-separated node ULIDs to include (at most 50).
+      style: form
+      explode: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 50
+        uniqueItems: true
+        items:
+          type: string
+          minLength: 26
+          maxLength: 26
+    WaitQuery:
+      name: wait
+      in: query
+      required: false
+      description: |-
+        Optional synchronous wait window in seconds (0 to 30). When provided on finite probe types,
+        the server waits up to this duration for dispatched nodes to emit terminal samples and
+        includes `completed`, `samples`, and `ip_metadata` in the response. Values greater than 0
+        are not supported for `continuous_ping`.
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+        maximum: 30
+  schemas:
+    Error:
+      $ref: ../../type/v1/error.yaml#/components/schemas/Error
+    CursorPagination:
+      $ref: ../../type/v1/pagination.yaml#/components/schemas/CursorPagination
+    OffsetPagination:
+      $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+    NodeScope:
+      type: string
+      enum:
+        - official
+        - contributed
+        - project
+    ProbeType:
+      type: string
+      description: Supported network probe protocol or diagnostic type.
+      enum:
+        - ping
+        - continuous_ping
+        - mtr
+        - tcp
+        - dns
+        - http
+    MonitorProbeType:
+      type: string
+      description: Finite probe types eligible for scheduled continuous monitoring.
+      enum:
+        - ping
+        - mtr
+        - tcp
+        - dns
+        - http
+    SelectionStrategy:
+      type: string
+      description: |-
+        Controls stratified node selection and capping:
+        - `auto` (default): `all_private` when only `project` scope is requested; otherwise
+          `per_region_carrier` for single-country/subdivision scopes and `global_balanced` for
+          global or multi-continent scopes (preserving project private nodes first).
+        - `per_region_carrier`: one optimal representative per `(country, region, carrier)` bucket.
+        - `global_balanced`: continent-balanced country representatives (1-2 per country) up to `max_nodes`.
+        - `per_country`: one representative per `(country, primary_carrier)` bucket up to `max_nodes`.
+        - `all_private`: include all matching project private nodes without geographic deduplication.
+      enum:
+        - auto
+        - per_region_carrier
+        - global_balanced
+        - per_country
+        - all_private
+    IpVersion:
+      type: string
+      description: Preferred IP address family for target resolution.
+      enum:
+        - auto
+        - ipv4
+        - ipv6
+    HttpVersion:
+      type: string
+      enum:
+        - auto
+        - http1
+        - http2
+        - http3
+    DnsTransport:
+      type: string
+      enum:
+        - udp
+        - tcp
+        - dot
+    DnsRecordType:
+      type: string
+      enum:
+        - A
+        - AAAA
+        - CNAME
+        - MX
+        - TXT
+        - NS
+        - PTR
+        - CAA
+        - SRV
+        - SOA
+        - HTTPS
+    HttpMethod:
+      type: string
+      enum:
+        - GET
+        - POST
+        - HEAD
+        - PUT
+        - DELETE
+        - PATCH
+        - OPTIONS
+    AddressFamily:
+      type: string
+      enum:
+        - ipv4
+        - ipv6
+    TimeBucket:
+      type: string
+      enum:
+        - 1m
+        - 5m
+        - 15m
+        - 1h
+        - 6h
+        - 1d
+    ObservationGroupBy:
+      type: string
+      enum:
+        - node
+        - region
+        - country
+        - carrier
+    CarrierBrief:
+      type: object
+      required:
+        - id
+        - code
+        - display_name
+        - short_name
+        - is_primary
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        display_name:
+          type: string
+        short_name:
+          type: string
+        is_primary:
+          type: boolean
+    CarrierResource:
+      type: object
+      required:
+        - id
+        - code
+        - country_code
+        - display_name
+        - short_name
+        - sort_order
+        - node_count
+        - schedulable_node_count
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        country_code:
+          type:
+            - string
+            - "null"
+        display_name:
+          type: string
+        short_name:
+          type: string
+        sort_order:
+          type: integer
+          format: int32
+        node_count:
+          type: integer
+          format: int64
+          minimum: 0
+        schedulable_node_count:
+          type: integer
+          format: int64
+          minimum: 0
+    CarrierListResponse:
+      type: object
+      required:
+        - items
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CarrierResource"
+    NodeSponsor:
+      type: object
+      required:
+        - name
+        - url
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        url:
+          type:
+            - string
+            - "null"
+    NodeLocation:
+      type: object
+      description: Automatically detected geographic location derived from the node's live egress IP. Read-only.
+      required:
+        - continent_code
+        - country_code
+        - region_code
+        - region_name
+        - city
+        - latitude
+        - longitude
+      additionalProperties: false
+      properties:
+        continent_code:
+          type:
+            - string
+            - "null"
+        country_code:
+          type:
+            - string
+            - "null"
+        region_code:
+          description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or `null` when unknown.
+          type:
+            - string
+            - "null"
+        region_name:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        latitude:
+          type:
+            - number
+            - "null"
+          format: double
+        longitude:
+          type:
+            - number
+            - "null"
+          format: double
+    NetworkType:
+      type: string
+      description: Automatically derived network access classification (`eyeball`, `datacenter`, or `education`).
+      enum:
+        - eyeball
+        - datacenter
+        - education
+    ViewerContext:
+      type: object
+      description: Server-detected caller geographic hint used for default map scope selection and local country highlighting.
+      required:
+        - country_code
+        - continent_code
+      additionalProperties: false
+      properties:
+        country_code:
+          type:
+            - string
+            - "null"
+        continent_code:
+          type:
+            - string
+            - "null"
+    NodeNetworkSummary:
+      type: object
+      description: Automatically detected ASN, ISP, network type, and carrier classification derived from the node's live egress IP. Read-only.
+      required:
+        - asn
+        - isp_name
+        - network_type
+        - primary_carrier_code
+        - carriers
+        - supports_ipv4
+        - supports_ipv6
+        - supports_http3
+      additionalProperties: false
+      properties:
+        asn:
+          type:
+            - integer
+            - "null"
+          format: int64
+        isp_name:
+          type:
+            - string
+            - "null"
+        network_type:
+          $ref: "#/components/schemas/NetworkType"
+        primary_carrier_code:
+          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
+          type:
+            - string
+            - "null"
+        carriers:
+          type: array
+          items:
+            $ref: "#/components/schemas/CarrierBrief"
+        supports_ipv4:
+          type: boolean
+        supports_ipv6:
+          type: boolean
+        supports_http3:
+          type: boolean
+    OwnedNodeNetwork:
+      type: object
+      description: Automatically detected egress IP, ASN, ISP, network type, and carrier metadata visible to the node owner. Read-only.
+      required:
+        - egress_ipv4
+        - egress_ipv6
+        - asn
+        - isp_name
+        - network_type
+        - primary_carrier_code
+        - carriers
+        - supports_ipv4
+        - supports_ipv6
+        - supports_http3
+        - detected_at
+      additionalProperties: false
+      properties:
+        egress_ipv4:
+          type:
+            - string
+            - "null"
+        egress_ipv6:
+          type:
+            - string
+            - "null"
+        asn:
+          type:
+            - integer
+            - "null"
+          format: int64
+        isp_name:
+          type:
+            - string
+            - "null"
+        network_type:
+          $ref: "#/components/schemas/NetworkType"
+        primary_carrier_code:
+          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
+          type:
+            - string
+            - "null"
+        carriers:
+          type: array
+          items:
+            $ref: "#/components/schemas/CarrierBrief"
+        supports_ipv4:
+          type: boolean
+        supports_ipv6:
+          type: boolean
+        supports_http3:
+          type: boolean
+        detected_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    NodeSummaryResource:
+      type: object
+      required:
+        - id
+        - scope
+        - name
+        - tags
+        - sponsor
+        - location
+        - network
+        - capabilities
+        - allow_private_targets
+        - allow_private_targets_effective
+        - agent_version
+        - online
+        - schedulable
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: "#/components/schemas/NodeScope"
+        name:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        sponsor:
+          anyOf:
+            - $ref: "#/components/schemas/NodeSponsor"
+            - type: "null"
+        location:
+          $ref: "#/components/schemas/NodeLocation"
+        network:
+          $ref: "#/components/schemas/NodeNetworkSummary"
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeType"
+        allow_private_targets:
+          type: boolean
+        allow_private_targets_effective:
+          type: boolean
+        agent_version:
+          description: Populated for project private nodes; null for public nodes.
+          type:
+            - string
+            - "null"
+        online:
+          type: boolean
+        schedulable:
+          type: boolean
+    NodeListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeSummaryResource"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+    ProjectNodeResource:
+      type: object
+      required:
+        - id
+        - scope
+        - name
+        - tags
+        - location
+        - network
+        - capabilities
+        - allow_private_targets
+        - allow_private_targets_local
+        - allow_private_targets_effective
+        - agent_version
+        - os_pretty_name
+        - architecture
+        - online
+        - schedulable
+        - schedulable_blockers
+        - online_at
+        - last_seen_at
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: "#/components/schemas/NodeScope"
+        name:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        location:
+          $ref: "#/components/schemas/NodeLocation"
+        network:
+          $ref: "#/components/schemas/OwnedNodeNetwork"
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeType"
+        allow_private_targets:
+          type: boolean
+        allow_private_targets_local:
+          type: boolean
+        allow_private_targets_effective:
+          type: boolean
+        agent_version:
+          type:
+            - string
+            - "null"
+        os_pretty_name:
+          type:
+            - string
+            - "null"
+        architecture:
+          type:
+            - string
+            - "null"
+        online:
+          type: boolean
+        schedulable:
+          type: boolean
+        schedulable_blockers:
+          type: array
+          items:
+            type: string
+        online_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        last_seen_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    UpdateProjectNodeRequest:
+      type: object
+      description: Editable display and policy fields for a project private node. Location, ASN, ISP, and carriers are automatically detected and read-only.
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        allow_private_targets:
+          type: boolean
+    GeoNodeResource:
+      type: object
+      description: Compact automatically detected node geography and carrier descriptor for map visualization.
+      required:
+        - id
+        - scope
+        - name
+        - tags
+        - continent_code
+        - country_code
+        - region_code
+        - region_name
+        - city
+        - latitude
+        - longitude
+        - asn
+        - isp_name
+        - network_type
+        - primary_carrier_code
+        - carrier_codes
+        - capabilities
+        - supports_ipv4
+        - supports_ipv6
+        - allow_private_targets_effective
+        - online
+        - schedulable
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: "#/components/schemas/NodeScope"
+        name:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        continent_code:
+          type:
+            - string
+            - "null"
+        country_code:
+          type:
+            - string
+            - "null"
+        region_code:
+          description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or `null` when unknown.
+          type:
+            - string
+            - "null"
+        region_name:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        latitude:
+          type:
+            - number
+            - "null"
+          format: double
+        longitude:
+          type:
+            - number
+            - "null"
+          format: double
+        asn:
+          type:
+            - integer
+            - "null"
+          format: int64
+        isp_name:
+          type:
+            - string
+            - "null"
+        network_type:
+          $ref: "#/components/schemas/NetworkType"
+        primary_carrier_code:
+          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
+          type:
+            - string
+            - "null"
+        carrier_codes:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeType"
+        supports_ipv4:
+          type: boolean
+        supports_ipv6:
+          type: boolean
+        allow_private_targets_effective:
+          type: boolean
+        online:
+          type: boolean
+        schedulable:
+          type: boolean
+    GeoNodeListResponse:
+      type: object
+      required:
+        - items
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/GeoNodeResource"
+    RegistrationState:
+      type: string
+      enum:
+        - pending
+        - used
+        - revoked
+        - expired
+    NodeRegistrationResource:
+      type: object
+      required:
+        - id
+        - node_id
+        - name
+        - tags
+        - allow_private_targets
+        - state
+        - expires_at
+        - used_at
+        - revoked_at
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+        name:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        allow_private_targets:
+          type: boolean
+        state:
+          $ref: "#/components/schemas/RegistrationState"
+        expires_at:
+          type: string
+          format: date-time
+        used_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        revoked_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    NodeRegistrationListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeRegistrationResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    CreateProjectNodeRegistrationRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        allow_private_targets:
+          type: boolean
+          default: false
+        expires_in_seconds:
+          description: Token lifetime in seconds (600 to 604800; defaults to 86400).
+          type: integer
+          format: int64
+          minimum: 600
+          maximum: 604800
+    CreateNodeRegistrationResponse:
+      type: object
+      required:
+        - registration
+        - token
+        - install_command
+      additionalProperties: false
+      properties:
+        registration:
+          $ref: "#/components/schemas/NodeRegistrationResource"
+        token:
+          description: One-time registration token (`lpr_...`). Returned only once.
+          type: string
+        install_command:
+          type: string
+    EnrollmentState:
+      type: string
+      enum:
+        - pending
+        - approved
+        - denied
+        - expired
+    EnrollmentResource:
+      type: object
+      required:
+        - id
+        - pairing_code
+        - public_key_fingerprint
+        - hostname
+        - source_address
+        - os_pretty_name
+        - architecture
+        - agent_version
+        - state
+        - node_id
+        - created_at
+        - expires_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        pairing_code:
+          type: string
+        public_key_fingerprint:
+          description: Full SHA-256 fingerprint of the enrolling agent's Ed25519 public key (`sha256:<64 lowercase hex>`).
+          type: string
+        hostname:
+          type: string
+        source_address:
+          type:
+            - string
+            - "null"
+        os_pretty_name:
+          type:
+            - string
+            - "null"
+        architecture:
+          type:
+            - string
+            - "null"
+        agent_version:
+          type:
+            - string
+            - "null"
+        state:
+          $ref: "#/components/schemas/EnrollmentState"
+        node_id:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    FindEnrollmentResponse:
+      type: object
+      required:
+        - enrollment
+      additionalProperties: false
+      properties:
+        enrollment:
+          anyOf:
+            - $ref: "#/components/schemas/EnrollmentResource"
+            - type: "null"
+    ApproveProjectEnrollmentRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        allow_private_targets:
+          type: boolean
+          default: false
+    HttpHeader:
+      type: object
+      required:
+        - name
+        - value
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        value:
+          type: string
+          maxLength: 2048
+    ProbeOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        ip_version:
+          $ref: "#/components/schemas/IpVersion"
+        count:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 20
+        interval_ms:
+          type: integer
+          format: int32
+          minimum: 200
+          maximum: 10000
+        timeout_ms:
+          type: integer
+          format: int32
+          minimum: 500
+          maximum: 30000
+        payload_bytes:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 1400
+        max_hops:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 64
+        cycles:
+          description: Number of MTR trace cycles per hop.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 20
+        port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+        dns_record_type:
+          $ref: "#/components/schemas/DnsRecordType"
+        dns_transport:
+          $ref: "#/components/schemas/DnsTransport"
+        dns_resolver:
+          type: string
+          maxLength: 255
+        dnssec:
+          type: boolean
+        http_version:
+          $ref: "#/components/schemas/HttpVersion"
+        http_method:
+          $ref: "#/components/schemas/HttpMethod"
+        referer:
+          type: string
+          maxLength: 2048
+        user_agent:
+          type: string
+          maxLength: 512
+        cookie:
+          type: string
+          maxLength: 4096
+        max_redirects:
+          description: Maximum number of HTTP redirects to follow (`0` disables following redirects).
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 10
+        body:
+          type: string
+          maxLength: 16384
+        content_type:
+          type: string
+          maxLength: 256
+        custom_headers:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/HttpHeader"
+    NodeSelector:
+      type: object
+      additionalProperties: false
+      properties:
+        scopes:
+          description: Node visibility scopes to draw from. Defaults to `["project"]` when omitted.
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/NodeScope"
+        node_ids:
+          type: array
+          maxItems: 200
+          items:
+            type: string
+            minLength: 26
+            maxLength: 26
+        tags:
+          description: Match project private nodes carrying all listed tags.
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        continents:
+          type: array
+          maxItems: 7
+          items:
+            type: string
+            minLength: 2
+            maxLength: 2
+        countries:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 2
+            maxLength: 2
+        regions:
+          description: ISO 3166-2 subdivision codes (e.g. `CN-GD`).
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 2
+            maxLength: 16
+        excluded_countries:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 2
+            maxLength: 2
+        carrier_codes:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        selection_strategy:
+          $ref: "#/components/schemas/SelectionStrategy"
+        max_nodes:
+          description: Optional node cap clamped by probe type and plan limits.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 120
+    CreateDispatchRequest:
+      type: object
+      required:
+        - probe_type
+        - target
+      additionalProperties: false
+      properties:
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        target:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        options:
+          $ref: "#/components/schemas/ProbeOptions"
+        selector:
+          $ref: "#/components/schemas/NodeSelector"
+        allow_private_targets:
+          description: Opt-in flag required when probing private/RFC1918 targets via project private nodes.
+          type: boolean
+          default: false
+        save:
+          description: Persist all samples of this dispatch as a retained probe run. Requires `ping:observation.write`.
+          type: boolean
+          default: false
+        retention_days:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 365
+        label:
+          type: string
+          maxLength: 128
+    PreflightDispatchResponse:
+      type: object
+      required:
+        - eligible_node_count
+        - selected_node_count
+        - private_node_count
+        - public_node_count
+        - selection_strategy_applied
+        - canonical_target
+        - node_ids
+      additionalProperties: false
+      properties:
+        eligible_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        selected_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        private_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        public_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        selection_strategy_applied:
+          $ref: "#/components/schemas/SelectionStrategy"
+        canonical_target:
+          type: string
+        node_ids:
+          type: array
+          items:
+            type: string
+    RealtimeGrant:
+      type: object
+      required:
+        - url
+        - ticket
+        - topic
+        - expires_at
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+        ticket:
+          type: string
+        topic:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    DispatchResource:
+      type: object
+      required:
+        - id
+        - viewer_id
+        - probe_type
+        - target
+        - canonical_target
+        - eligible_node_count
+        - dispatched_node_count
+        - selection_strategy_applied
+        - node_ids
+        - saved
+        - run_id
+        - heartbeat_seconds
+        - realtime
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        viewer_id:
+          type: string
+          format: uuid
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        target:
+          type: string
+        canonical_target:
+          type: string
+        eligible_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        dispatched_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        selection_strategy_applied:
+          $ref: "#/components/schemas/SelectionStrategy"
+        node_ids:
+          type: array
+          items:
+            type: string
+        saved:
+          type: boolean
+        run_id:
+          type:
+            - string
+            - "null"
+        joined:
+          description: True when this request joined an active deduplicated dispatch.
+          type: boolean
+        heartbeat_seconds:
+          type: integer
+          format: int32
+          minimum: 5
+        realtime:
+          $ref: "#/components/schemas/RealtimeGrant"
+        completed:
+          description: Present when `wait` is supplied; true once all dispatched nodes have emitted a terminal sample.
+          type: boolean
+        samples:
+          description: Present when `wait` is supplied; latest buffered samples keyed by node ULID.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NodeSample"
+        ip_metadata:
+          description: Present when `wait` is supplied; enriched geographic and ASN metadata keyed by IP address.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/IpMetadata"
+    HeartbeatDispatchRequest:
+      type: object
+      required:
+        - viewer_id
+      additionalProperties: false
+      properties:
+        viewer_id:
+          type: string
+          format: uuid
+        renew_ticket:
+          type: boolean
+          default: false
+    HeartbeatDispatchResponse:
+      type: object
+      required:
+        - active
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+        realtime:
+          anyOf:
+            - $ref: "#/components/schemas/RealtimeGrant"
+            - type: "null"
+    CloseDispatchRequest:
+      type: object
+      required:
+        - viewer_id
+      additionalProperties: false
+      properties:
+        viewer_id:
+          type: string
+          format: uuid
+    IpMetadata:
+      type: object
+      description: Automatically resolved geographic and ASN metadata for a target or hop IP address.
+      required:
+        - ip
+        - continent_code
+        - country_code
+        - region_code
+        - region_name
+        - city
+        - latitude
+        - longitude
+        - asn
+        - org
+      additionalProperties: false
+      properties:
+        ip:
+          type: string
+        continent_code:
+          type:
+            - string
+            - "null"
+        country_code:
+          type:
+            - string
+            - "null"
+        region_code:
+          description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or `null` when unknown.
+          type:
+            - string
+            - "null"
+        region_name:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        latitude:
+          type:
+            - number
+            - "null"
+          format: double
+        longitude:
+          type:
+            - number
+            - "null"
+          format: double
+        asn:
+          type:
+            - integer
+            - "null"
+          format: int64
+        org:
+          type:
+            - string
+            - "null"
+    PingReply:
+      type: object
+      required:
+        - sequence
+        - rtt_ms
+        - ttl
+        - lost
+      additionalProperties: false
+      properties:
+        sequence:
+          type: integer
+          format: int32
+        rtt_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        ttl:
+          type:
+            - integer
+            - "null"
+          format: int32
+        lost:
+          type: boolean
+    PingSample:
+      type: object
+      required:
+        - resolved_ip
+        - address_family
+        - sent_count
+        - received_count
+        - lost_count
+        - packet_loss_rate
+        - min_ms
+        - avg_ms
+        - max_ms
+        - stddev_ms
+        - ttl
+        - replies
+      additionalProperties: false
+      properties:
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        sent_count:
+          type: integer
+          format: int32
+        received_count:
+          type: integer
+          format: int32
+        lost_count:
+          type: integer
+          format: int32
+        packet_loss_rate:
+          description: Fraction of packets lost (`0.0` to `1.0`).
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        stddev_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        ttl:
+          type:
+            - integer
+            - "null"
+          format: int32
+        replies:
+          type: array
+          items:
+            $ref: "#/components/schemas/PingReply"
+    ContinuousPingPoint:
+      type: object
+      required:
+        - timestamp_ms
+        - rtt_ms
+        - lost
+      additionalProperties: false
+      properties:
+        timestamp_ms:
+          type: integer
+          format: int64
+        rtt_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        lost:
+          type: boolean
+    ContinuousPingSample:
+      type: object
+      required:
+        - resolved_ip
+        - address_family
+        - rtt_ms
+        - ttl
+        - lost
+      additionalProperties: false
+      properties:
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        rtt_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        ttl:
+          type:
+            - integer
+            - "null"
+          format: int32
+        lost:
+          type: boolean
+    MtrHop:
+      type: object
+      required:
+        - hop
+        - ip
+        - hostname
+        - sent_count
+        - received_count
+        - lost_count
+        - packet_loss_rate
+        - last_ms
+        - avg_ms
+        - min_ms
+        - max_ms
+        - stddev_ms
+      additionalProperties: false
+      properties:
+        hop:
+          type: integer
+          format: int32
+        ip:
+          type:
+            - string
+            - "null"
+        hostname:
+          type:
+            - string
+            - "null"
+        sent_count:
+          type: integer
+          format: int32
+        received_count:
+          type: integer
+          format: int32
+        lost_count:
+          type: integer
+          format: int32
+        packet_loss_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        last_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        stddev_ms:
+          type:
+            - number
+            - "null"
+          format: double
+    MtrSample:
+      type: object
+      required:
+        - resolved_ip
+        - address_family
+        - hops
+      additionalProperties: false
+      properties:
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        hops:
+          type: array
+          items:
+            $ref: "#/components/schemas/MtrHop"
+    TcpSample:
+      type: object
+      required:
+        - resolved_ip
+        - address_family
+        - port
+        - connected
+        - dns_ms
+        - connect_ms
+        - total_ms
+      additionalProperties: false
+      properties:
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        port:
+          type: integer
+          format: int32
+        connected:
+          type: boolean
+        dns_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        connect_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        total_ms:
+          type:
+            - number
+            - "null"
+          format: double
+    DnsRecord:
+      type: object
+      required:
+        - name
+        - type
+        - ttl
+        - value
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+        ttl:
+          type: integer
+          format: int64
+        value:
+          type: string
+    DnsSample:
+      type: object
+      required:
+        - resolver_used
+        - transport
+        - rcode
+        - query_ms
+        - authoritative
+        - truncated
+        - recursion_available
+        - authenticated_data
+        - answers
+        - authorities
+        - additionals
+      additionalProperties: false
+      properties:
+        resolver_used:
+          type: string
+        transport:
+          $ref: "#/components/schemas/DnsTransport"
+        rcode:
+          type: string
+        query_ms:
+          type: number
+          format: double
+        authoritative:
+          type: boolean
+        truncated:
+          type: boolean
+        recursion_available:
+          type: boolean
+        authenticated_data:
+          type: boolean
+        answers:
+          type: array
+          items:
+            $ref: "#/components/schemas/DnsRecord"
+        authorities:
+          type: array
+          items:
+            $ref: "#/components/schemas/DnsRecord"
+        additionals:
+          type: array
+          items:
+            $ref: "#/components/schemas/DnsRecord"
+    HttpTlsInfo:
+      type: object
+      required:
+        - version
+        - cipher_suite
+        - subject
+        - issuer
+        - subject_alt_names
+        - not_before
+        - not_after
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+        cipher_suite:
+          type: string
+        subject:
+          type: string
+        issuer:
+          type: string
+        subject_alt_names:
+          type: array
+          items:
+            type: string
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+    HttpSample:
+      type: object
+      required:
+        - resolved_ip
+        - address_family
+        - final_url
+        - protocol
+        - status_code
+        - status_text
+        - content_type
+        - content_length
+        - body_bytes
+        - redirect_count
+        - dns_ms
+        - tcp_ms
+        - tls_ms
+        - ttfb_ms
+        - transfer_ms
+        - total_ms
+        - headers
+        - tls
+      additionalProperties: false
+      properties:
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        final_url:
+          type: string
+        protocol:
+          type: string
+        status_code:
+          type: integer
+          format: int32
+        status_text:
+          type: string
+        content_type:
+          type: string
+        content_length:
+          description: Value reported by the HTTP `Content-Length` header when present and `>= 0`; otherwise `null`.
+          type:
+            - integer
+            - "null"
+          format: int64
+          minimum: 0
+        body_bytes:
+          description: Actual number of response body bytes read by the agent (subject to cap).
+          type: integer
+          format: int64
+          minimum: 0
+        redirect_count:
+          type: integer
+          format: int32
+        dns_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        tcp_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        tls_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        ttfb_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        transfer_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        total_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        headers:
+          type: array
+          items:
+            $ref: "#/components/schemas/HttpHeader"
+        tls:
+          anyOf:
+            - $ref: "#/components/schemas/HttpTlsInfo"
+            - type: "null"
+    NodeSample:
+      type: object
+      required:
+        - node_id
+        - sequence
+        - terminal
+        - emitted_at
+        - succeeded
+        - error_code
+        - error_message
+      additionalProperties: false
+      properties:
+        node_id:
+          type: string
+        sequence:
+          type: integer
+          format: int32
+          minimum: 1
+        terminal:
+          type: boolean
+        emitted_at:
+          type: string
+          format: date-time
+        succeeded:
+          type: boolean
+        error_code:
+          type:
+            - string
+            - "null"
+        error_message:
+          type:
+            - string
+            - "null"
+        ping:
+          anyOf:
+            - $ref: "#/components/schemas/PingSample"
+            - type: "null"
+        continuous_ping:
+          anyOf:
+            - $ref: "#/components/schemas/ContinuousPingSample"
+            - type: "null"
+        series:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContinuousPingPoint"
+        mtr:
+          anyOf:
+            - $ref: "#/components/schemas/MtrSample"
+            - type: "null"
+        tcp:
+          anyOf:
+            - $ref: "#/components/schemas/TcpSample"
+            - type: "null"
+        dns:
+          anyOf:
+            - $ref: "#/components/schemas/DnsSample"
+            - type: "null"
+        http:
+          anyOf:
+            - $ref: "#/components/schemas/HttpSample"
+            - type: "null"
+    DispatchSamplesResponse:
+      type: object
+      required:
+        - active
+        - probe_type
+        - canonical_target
+        - samples
+        - ip_metadata
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        canonical_target:
+          type: string
+        samples:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NodeSample"
+        ip_metadata:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/IpMetadata"
+    ProbeRunMetricsSummary:
+      type: object
+      required:
+        - dispatched_node_count
+        - reported_node_count
+        - succeeded_node_count
+        - success_rate
+        - packet_loss_rate
+        - min_ms
+        - avg_ms
+        - p50_ms
+        - p75_ms
+        - p95_ms
+        - p99_ms
+        - max_ms
+      additionalProperties: false
+      properties:
+        dispatched_node_count:
+          type: integer
+          format: int32
+        reported_node_count:
+          type: integer
+          format: int32
+        succeeded_node_count:
+          type: integer
+          format: int32
+        success_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        packet_loss_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p50_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p75_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p95_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p99_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+    ProbeRunSummary:
+      type: object
+      required:
+        - id
+        - probe_type
+        - target
+        - canonical_target
+        - label
+        - summary
+        - created_by
+        - created_at
+        - expires_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        target:
+          type: string
+        canonical_target:
+          type: string
+        label:
+          type:
+            - string
+            - "null"
+        summary:
+          $ref: "#/components/schemas/ProbeRunMetricsSummary"
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    ProbeRunListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeRunSummary"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+    ProbeRunNodeSnapshot:
+      type: object
+      required:
+        - id
+        - scope
+        - name
+        - continent_code
+        - country_code
+        - region_code
+        - region_name
+        - city
+        - latitude
+        - longitude
+        - asn
+        - isp_name
+        - primary_carrier_code
+        - carrier_codes
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: "#/components/schemas/NodeScope"
+        name:
+          type: string
+        continent_code:
+          type:
+            - string
+            - "null"
+        country_code:
+          type:
+            - string
+            - "null"
+        region_code:
+          description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or `null` when unknown.
+          type:
+            - string
+            - "null"
+        region_name:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        latitude:
+          type:
+            - number
+            - "null"
+          format: double
+        longitude:
+          type:
+            - number
+            - "null"
+          format: double
+        asn:
+          type:
+            - integer
+            - "null"
+          format: int64
+        isp_name:
+          type:
+            - string
+            - "null"
+        primary_carrier_code:
+          type:
+            - string
+            - "null"
+        carrier_codes:
+          type: array
+          items:
+            type: string
+    ProbeRunResource:
+      type: object
+      required:
+        - id
+        - probe_type
+        - target
+        - canonical_target
+        - label
+        - options
+        - summary
+        - nodes
+        - samples
+        - ip_metadata
+        - created_by
+        - created_at
+        - expires_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        target:
+          type: string
+        canonical_target:
+          type: string
+        label:
+          type:
+            - string
+            - "null"
+        options:
+          $ref: "#/components/schemas/ProbeOptions"
+        summary:
+          $ref: "#/components/schemas/ProbeRunMetricsSummary"
+        nodes:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ProbeRunNodeSnapshot"
+        samples:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NodeSample"
+        ip_metadata:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/IpMetadata"
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    CreateProbeRunRequest:
+      type: object
+      required:
+        - dispatch_id
+      additionalProperties: false
+      properties:
+        dispatch_id:
+          type: string
+          pattern: "^[0-9a-f]{16}$"
+        label:
+          type: string
+          maxLength: 128
+        retention_days:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 365
+    UpdateProbeRunRequest:
+      type: object
+      required:
+        - label
+      additionalProperties: false
+      properties:
+        label:
+          type:
+            - string
+            - "null"
+          maxLength: 128
+    ObservationTimeseriesPoint:
+      type: object
+      required:
+        - timestamp
+        - sample_count
+        - success_rate
+        - packet_loss_rate
+        - min_ms
+        - avg_ms
+        - p50_ms
+        - p75_ms
+        - p95_ms
+        - p99_ms
+        - max_ms
+      additionalProperties: false
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        sample_count:
+          type: integer
+          format: int64
+        success_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        packet_loss_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p50_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p75_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p95_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p99_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+    ObservationTimeseriesResponse:
+      type: object
+      required:
+        - bucket
+        - points
+      additionalProperties: false
+      properties:
+        bucket:
+          $ref: "#/components/schemas/TimeBucket"
+        points:
+          type: array
+          items:
+            $ref: "#/components/schemas/ObservationTimeseriesPoint"
+    ObservationMapBucket:
+      type: object
+      description: Historical aggregate keyed by country, subdivision, and carrier for instant client-side map slicing.
+      required:
+        - country_code
+        - region_code
+        - carrier_code
+        - node_count
+        - sample_count
+        - success_rate
+        - packet_loss_rate
+        - min_ms
+        - avg_ms
+        - p50_ms
+        - p75_ms
+        - p95_ms
+        - p99_ms
+        - max_ms
+      additionalProperties: false
+      properties:
+        country_code:
+          type: string
+        region_code:
+          description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or empty string when unknown.
+          type: string
+        carrier_code:
+          type: string
+        node_count:
+          type: integer
+          format: int32
+        sample_count:
+          type: integer
+          format: int64
+        success_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        packet_loss_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p50_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p75_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p95_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p99_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+    ObservationMapResponse:
+      type: object
+      required:
+        - buckets
+      additionalProperties: false
+      properties:
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/ObservationMapBucket"
+    ObservationBreakdownItem:
+      type: object
+      required:
+        - key
+        - label
+        - sample_count
+        - success_rate
+        - packet_loss_rate
+        - min_ms
+        - avg_ms
+        - p50_ms
+        - p75_ms
+        - p95_ms
+        - p99_ms
+        - max_ms
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        sample_count:
+          type: integer
+          format: int64
+        success_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        packet_loss_rate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p50_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p75_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p95_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        p99_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+    ObservationBreakdownResponse:
+      type: object
+      required:
+        - group_by
+        - items
+      additionalProperties: false
+      properties:
+        group_by:
+          $ref: "#/components/schemas/ObservationGroupBy"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ObservationBreakdownItem"
+    MonitorResource:
+      type: object
+      required:
+        - id
+        - name
+        - probe_type
+        - target
+        - canonical_target
+        - options
+        - selector
+        - allow_private_targets
+        - interval_seconds
+        - retention_days
+        - enabled
+        - last_run_at
+        - next_run_at
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        probe_type:
+          $ref: "#/components/schemas/MonitorProbeType"
+        target:
+          type: string
+        canonical_target:
+          type: string
+        options:
+          $ref: "#/components/schemas/ProbeOptions"
+        selector:
+          $ref: "#/components/schemas/NodeSelector"
+        allow_private_targets:
+          type: boolean
+        interval_seconds:
+          type: integer
+          format: int32
+        retention_days:
+          type: integer
+          format: int32
+        enabled:
+          type: boolean
+        last_run_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        next_run_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    MonitorListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MonitorResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    CreateMonitorRequest:
+      type: object
+      required:
+        - name
+        - probe_type
+        - target
+        - interval_seconds
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        probe_type:
+          $ref: "#/components/schemas/MonitorProbeType"
+        target:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        options:
+          $ref: "#/components/schemas/ProbeOptions"
+        selector:
+          $ref: "#/components/schemas/NodeSelector"
+        allow_private_targets:
+          type: boolean
+          default: false
+        interval_seconds:
+          description: Execution cadence in seconds (60 to 86400).
+          type: integer
+          format: int32
+          minimum: 60
+          maximum: 86400
+        retention_days:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 365
+        enabled:
+          type: boolean
+          default: true
+    UpdateMonitorRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        target:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        options:
+          $ref: "#/components/schemas/ProbeOptions"
+        selector:
+          $ref: "#/components/schemas/NodeSelector"
+        allow_private_targets:
+          type: boolean
+        interval_seconds:
+          type: integer
+          format: int32
+          minimum: 60
+          maximum: 86400
+        retention_days:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 365

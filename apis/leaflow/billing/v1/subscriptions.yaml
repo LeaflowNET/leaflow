@@ -79,9 +79,9 @@ paths:
 
         `auto_renew` is refused with 409 `BILLING_SUBSCRIPTION_AUTO_RENEW_INACTIVE` for a pending or provisioning
         subscription, 409 `BILLING_SUBSCRIPTION_AUTO_RENEW_FIXED` for a subscription with only metered items, which
-        continues until it is canceled, and 409 `BILLING_SUBSCRIPTION_OPERATION_PENDING` with `meta.cancellation_session_id`
-        while an active cancellation session of the whole subscription exists: confirming it turned renewal off, and withdrawing it does
-        not turn renewal back on. Open to the owner of the subscription's current billing account and to members of its
+        continues until it is canceled, and 409 `BILLING_SUBSCRIPTION_OPERATION_PENDING` with `meta.cancellation_id`
+        while an in-progress cancellation of the whole subscription exists: starting it turned renewal off, and aborting it does
+        not turn renewal back on for licensed subscriptions. Open to the owner of the subscription's current billing account and to members of its
         project with the project permission `billing:finance.manage`.
       operationId: update-subscription
       tags:
@@ -120,8 +120,8 @@ paths:
       description: |-
         Buys further periods for the whole subscription from current_term_end and pays for them at once: every
         continuing licensed item renews, at its agreed recurring amount or, with a different interval, at the price each
-        item currently sells that term for, and the new terms are fixed on the order. Items with an open cancellation end
-        with the current term and are left out. Paid periods keep their value. A trialing subscription converts to paid
+        item currently sells that term for, and the new terms are fixed on the order. Items with an in-progress
+        cancellation are left out. Paid periods keep their value. A trialing subscription converts to paid
         this way; renewed after its trial expired, its first paid period starts at payment.
 
         Without `payment_method_id`, the renewal is paid from credit grants and balance as `use_credits` and
@@ -144,7 +144,7 @@ paths:
               $ref: "#/components/schemas/RenewRequest"
       responses:
         "409":
-          description: "The order already exists, or the subscription has an operation in progress, refused with `BILLING_SUBSCRIPTION_OPERATION_PENDING`: a pending renewal, a pending or paid change of an item waiting to switch, an open cancellation of the whole subscription or a committed reclaim."
+          description: "The order already exists, or the subscription has an operation in progress, refused with `BILLING_SUBSCRIPTION_OPERATION_PENDING`: a pending renewal, a pending or paid change of an item waiting to switch, an in-progress cancellation of the whole subscription or a committed reclaim."
           content:
             application/json:
               schema:
@@ -162,7 +162,7 @@ paths:
       - $ref: ./openapi.yaml#/components/parameters/SubscriptionId
     get:
       summary: List the terms the subscription can be renewed for
-      description: The current agreement first, then each other term every continuing licensed item sells in the subscription's currency. The current option keeps each item's recurring_amount; other options use current prices, each item taking the price of that term with its own cancellation policy, or the only price of that term. Amounts exclude tax and discounts. Open to the owner of the subscription's current billing account and to members of its project.
+      description: The current agreement first, then each other term every continuing licensed item sells in the subscription's currency. The current option keeps each item's recurring_amount; other options use current prices, each item taking the price of that term with its own early cancellation policy, or the only price of that term. Amounts exclude tax and discounts. Open to the owner of the subscription's current billing account and to members of its project.
       operationId: list-renewal-options
       tags:
         - subscriptions
@@ -266,7 +266,7 @@ components:
         - terminated
     Subscription:
       description: |-
-        A billing relationship that renews as a whole, as a Stripe subscription: one term, one renewal date, one
+        A billing relationship that renews as a whole: one term, one renewal date, one
         automatic renewal setting and one service state for all of its items. The owning service decides which order
         lines form one subscription, such as a machine and the volumes and elastic IP bought with it; a resource bought
         on its own has its own. A purchase creates pending subscriptions and items whose IDs are returned on the order
@@ -400,7 +400,7 @@ components:
         - auto_renew
         - items
     SubscriptionItem:
-      description: One priced part of a subscription, as a Stripe subscription item, such as the instance, a volume or the bandwidth of an elastic IP. It renews with its subscription and can be changed or canceled alone.
+      description: One priced part of a subscription, such as the instance, a volume or the bandwidth of an elastic IP. It renews with its subscription and can be changed or canceled alone through its owning service.
       type: object
       properties:
         id:
@@ -437,8 +437,8 @@ components:
         renewal_discounts_enabled:
           description: Whether new account discounts may apply to this item in future renewals. A fixed operator renewal agreement disables automatic discounts; catalog repricing or a newly selected purchase agreement enables them.
           type: boolean
-        cancellation_policy:
-          $ref: ./prices.yaml#/components/schemas/CancellationPolicy
+        early_cancellation_policy:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
         refund_policy:
           $ref: ./prices.yaml#/components/schemas/RefundPolicy
         short_rate_multiplier:
@@ -486,8 +486,8 @@ components:
           description: The order item that created it.
           type: string
           format: uuid
-        cancellation_session:
-          $ref: ./cancellation-sessions.yaml#/components/schemas/SubscriptionItemCancellationSession
+        cancellation:
+          $ref: ./cancellations.yaml#/components/schemas/SubscriptionItemCancellation
         scheduled_change:
           description: The accepted period-end change scheduled for this item; null when there is none.
           oneOf:
@@ -536,7 +536,7 @@ components:
         - dimensions
         - quantity
     TrialSettings:
-      description: How a free trial ends, as Stripe's trial_settings.
+      description: How a free trial ends.
       type: object
       properties:
         end_behavior:
@@ -554,7 +554,7 @@ components:
             - pause
             - create_invoice
         retention_seconds:
-          description: How long a subscription stopped at the end of its trial keeps its resources before they are reclaimed; null for the platform's retention period. Must be null with `cancel`, which releases the resources when the trial ends.
+          description: How long a subscription stopped at the end of its trial keeps its resources before they are reclaimed; null falls back to the plan's retention period (`Plan.retention_seconds`), then the platform default retention period. Must be null with `cancel`, which releases the resources when the trial ends.
           type:
             - integer
             - "null"
@@ -589,11 +589,11 @@ components:
 
             Leaving both out renews every item at the price it already bills at, which a later price
             change does not affect. Naming a term that differs from the current one is a fresh
-            choice, so every item is bought at today's price for that term, with its own cancellation
+            choice, so every item is bought at today's price for that term, with its own early cancellation
             policy or, without one, the only price of that term. Naming the current term changes
             nothing. A term an item does not sell is refused with 409 `BILLING_RENEWAL_PRICE_UNAVAILABLE`
             and `meta.subscription_item_id`; prices the rule cannot choose between, with 409
-            `BILLING_RENEWAL_OPTION_AMBIGUOUS` unless `cancellation_policy` is given.
+            `BILLING_RENEWAL_OPTION_AMBIGUOUS` unless `early_cancellation_policy` is given.
 
             List the terms on offer with the renewal options operation.
           type: integer
@@ -605,10 +605,10 @@ components:
             - day
             - month
             - year
-        cancellation_policy:
-          description: With `interval` and `interval_count`, renews every item at its price of that term with this cancellation policy.
+        early_cancellation_policy:
+          description: With `interval` and `interval_count`, renews every item at its price of that term with this early cancellation policy.
           allOf:
-            - $ref: ./prices.yaml#/components/schemas/CancellationPolicy
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
         payment_method_id:
           type: string
           format: uuid
@@ -626,7 +626,7 @@ components:
         - order_id
       additionalProperties: false
     RenewalOption:
-      description: One term the whole subscription can renew for. Every continuing licensed item renews at it; items with an open cancellation end with the current term and are left out.
+      description: One term the whole subscription can renew for. Every continuing licensed item renews at it; items with an in-progress cancellation are left out.
       type: object
       properties:
         interval:
@@ -675,8 +675,8 @@ components:
           description: One period of this item, before tax and discounts.
           allOf:
             - $ref: ../../type/v1/money.yaml#/components/schemas/Money
-        cancellation_policy:
-          $ref: ./prices.yaml#/components/schemas/CancellationPolicy
+        early_cancellation_policy:
+          $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
         refund_policy:
           $ref: ./prices.yaml#/components/schemas/RefundPolicy
         short_rate_multiplier:

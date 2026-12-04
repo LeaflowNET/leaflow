@@ -1,0 +1,592 @@
+syntax = "proto3";
+
+package leaflow.ping.agent.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/leaflowapis/leaflow-go/ping/agent/v1;agentv1";
+
+// The bidirectional control connection between a Leaflow Ping Agent and the
+// Ping control plane.
+//
+// Carriage. A WebSocket (RFC 6455) connection using the subprotocol
+// "leaflow.ping.agent.control.v1". The upgrade request identifies the agent
+// software and SemVer version in the User-Agent header, such as
+// "leaflow-ping-agent/0.2.0". A server that no longer supports the reported
+// version refuses the upgrade with HTTP 426 Upgrade Required so the agent
+// fetches and installs an update from its signed release index.
+//
+// Framing. Each binary WebSocket frame encodes exactly one ClientMessage (agent
+// to server) or ServerMessage (server to agent). Single WebSocket frames MUST
+// NOT exceed ServerHello.max_frame_size (minimum 512 KiB). Messages whose wire
+// encoding exceeds 256 KiB are split into ordered Fragment frames sharing a
+// message_id, up to ServerHello.max_message_size reassembled bytes (default
+// 16 MiB).
+//
+// Handshake. Immediately after WebSocket upgrade the server sends ServerHello.
+// The agent responds with ClientHello signing ServerHello.challenge with its
+// Ed25519 key (either NodeCredential for an enrolled node or
+// EnrollmentCredential for first-time enrollment). The server responds with
+// Welcome (with empty node_id during enrollment) or Close. No bearer secret
+// ever traverses the control connection after initial enrollment.
+//
+// Terminal Close & Reconnect. When closing, the server sends a Close message
+// (and MAY mirror the reason in the RFC 6455 close code as 4000 + CloseReason).
+// AUTHENTICATION_FAILED and PERMISSION_DENIED indicate revoked or unknown
+// credentials: the agent MUST stop tight retries (exit code 78 under a service
+// manager or wait for manual re-enrollment). CONNECTION_REPLACED indicates
+// another process connected with the same node_id: the agent backs off steeply
+// to prevent cloned-disk kick loops. Transient reasons back off with jitter and
+// reset backoff once a session remains healthy past Welcome (>= 10s).
+//
+// Domain-separated Ed25519 signing inputs (ASCII domain + 0x00 + payload):
+//   - NodeCredential:       "leaflow.ping.agent.control.v1.NodeCredential"       || 0x00 || challenge
+//   - EnrollmentCredential: "leaflow.ping.agent.control.v1.EnrollmentCredential" || 0x00 || challenge
+//   - EgressAttestation:    "leaflow.ping.agent.control.v1.EgressAttestation"    || 0x00 || nonce
+//   - Pairing code (hash):  SHA-256("leaflow.ping.agent.v1.EnrollNodeResponse.pairing_code" || 0x00 || pubkey)
+//                           top 50 bits encoded as 10 Crockford Base32 chars formatted XXXXX-XXXXX.
+//
+// Egress attestation HTTPS POST contract. When EgressAttestation is present in
+// Welcome or NodeConfigUpdated, the agent POSTs JSON to ipv4_url (over IPv4)
+// and/or ipv6_url (over IPv6):
+//   {"node_id": "<ulid>", "nonce": "<base64url-no-pad>", "signature": "<base64url-no-pad>"}
+// The server verifies the Ed25519 signature, consumes the nonce atomically per
+// address family (HTTP 204 on success, HTTP 409 on replay), and derives
+// egress_ipv4 / egress_ipv6 strictly from the verified TCP source address.
+//
+// Automatic network identity. A node's geographic location, ASN, ISP, and
+// network carriers are never self-declared by the agent or edited by users;
+// they are derived server-side from the node's verified egress IP addresses.
+//
+// Lease renewal. RenewDispatch is best-effort / fire-and-forget: if a dispatch
+// already completed or the agent reconnected, the agent ignores the renewal.
+
+// Top-level message sent by the agent to the control plane.
+message ClientMessage {
+  oneof message {
+    ClientHello client_hello = 1;
+    Ping ping = 2;
+    Pong pong = 3;
+    EnrollNodeRequest enroll_node = 4;
+    ReportNodeStatus report_status = 5;
+    ProbeSample probe_sample = 6;
+    DispatchRejected dispatch_rejected = 7;
+    Close close = 8;
+    Fragment fragment = 9;
+  }
+}
+
+// Top-level message sent by the control plane to the agent.
+message ServerMessage {
+  oneof message {
+    ServerHello server_hello = 1;
+    Welcome welcome = 2;
+    Ping ping = 3;
+    Pong pong = 4;
+    EnrollNodeResponse enroll_node_response = 5;
+    ReportNodeStatusAck report_status_ack = 6;
+    OpenDispatch open_dispatch = 7;
+    RenewDispatch renew_dispatch = 8;
+    CloseDispatch close_dispatch = 9;
+    NodeConfigUpdated node_config_updated = 10;
+    Close close = 11;
+    Fragment fragment = 12;
+  }
+}
+
+// Server handshake greeting carrying the challenge and connection limits.
+message ServerHello {
+  // Control plane origin URL (RFC 6454), e.g. "https://agent.ping.je".
+  string issuer = 1;
+  bytes challenge = 2;
+  google.protobuf.Duration ping_interval = 3;
+  google.protobuf.Duration idle_timeout = 4;
+  // Maximum reassembled protobuf message size in bytes (default 16 MiB).
+  uint32 max_message_size = 5;
+  uint32 max_concurrent_dispatches = 6;
+  uint32 messages_per_second = 7;
+  uint32 message_burst = 8;
+  uint32 bytes_per_second = 9;
+  uint32 byte_burst = 10;
+  // Maximum single WebSocket binary frame size in bytes (>= 512 KiB).
+  uint32 max_frame_size = 11;
+}
+
+// Agent handshake response proving possession of its Ed25519 private key.
+message ClientHello {
+  oneof credential {
+    NodeCredential node = 1;
+    EnrollmentCredential enrollment = 2;
+  }
+  string user_agent = 3;
+}
+
+// Proof of possession for an enrolled node.
+message NodeCredential {
+  string node_id = 1;
+  // Ed25519 signature over ASCII "leaflow.ping.agent.control.v1.NodeCredential",
+  // a single 0x00 byte, and ServerHello.challenge.
+  bytes signature = 2;
+}
+
+// Proof of possession for a newly generated key undergoing enrollment.
+message EnrollmentCredential {
+  bytes public_key = 1;
+  // Ed25519 signature over ASCII "leaflow.ping.agent.control.v1.EnrollmentCredential",
+  // a single 0x00 byte, and ServerHello.challenge.
+  bytes signature = 2;
+}
+
+enum NodeScope {
+  NODE_SCOPE_UNSPECIFIED = 0;
+  NODE_SCOPE_OFFICIAL = 1;
+  NODE_SCOPE_CONTRIBUTED = 2;
+  NODE_SCOPE_PROJECT = 3;
+}
+
+enum NetworkType {
+  NETWORK_TYPE_UNSPECIFIED = 0;
+  NETWORK_TYPE_EYEBALL = 1;
+  NETWORK_TYPE_DATACENTER = 2;
+  NETWORK_TYPE_EDUCATION = 3;
+}
+
+enum IcmpMode {
+  ICMP_MODE_UNSPECIFIED = 0;
+  ICMP_MODE_RAW = 1;
+  ICMP_MODE_UNPRIVILEGED = 2;
+  ICMP_MODE_UNAVAILABLE = 3;
+}
+
+// Server-verified read-only geographic and network identity echoed to the agent
+// for local CLI status diagnostics. Never accepted as self-declared input.
+message DetectedNetworkIdentity {
+  string country_code = 1;
+  // ISO 3166-2 subdivision code, e.g. "CN-GD".
+  string region_code = 2;
+  string city = 3;
+  uint32 asn = 4;
+  string isp_name = 5;
+  repeated string carrier_codes = 6;
+  NetworkType network_type = 7;
+  string egress_ipv4 = 8;
+  string egress_ipv6 = 9;
+}
+
+// Shared authoritative scheduling policy & identity snapshot sent from the
+// control plane in Welcome, ReportNodeStatusAck, and NodeConfigUpdated.
+message NodeState {
+  bool schedulable = 1;
+  repeated string schedulable_blockers = 2;
+  bool allow_private_targets = 3;
+  DetectedNetworkIdentity detected_identity = 4;
+}
+
+// Optional challenge issued by the control plane so dual-stack nodes can attest
+// both their IPv4 and IPv6 egress addresses over HTTPS while keeping a single
+// WebSocket control connection.
+message EgressAttestation {
+  bytes nonce = 1;
+  string ipv4_url = 2;
+  string ipv6_url = 3;
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+// Server acceptance of ClientHello. During EnrollmentCredential handshakes,
+// node_id is empty and the agent proceeds with EnrollNodeRequest.
+message Welcome {
+  uint64 connection_id = 1;
+  string node_id = 2;
+  NodeScope scope = 3;
+  NodeState state = 4;
+  EgressAttestation egress_attestation = 5;
+}
+
+message OsRelease {
+  string id = 1;
+  string version_id = 2;
+  string pretty_name = 3;
+}
+
+enum ProbeType {
+  PROBE_TYPE_UNSPECIFIED = 0;
+  PROBE_TYPE_PING = 1;
+  PROBE_TYPE_CONTINUOUS_PING = 2;
+  PROBE_TYPE_MTR = 3;
+  PROBE_TYPE_TCP = 4;
+  PROBE_TYPE_DNS = 5;
+  PROBE_TYPE_HTTP = 6;
+}
+
+enum EnrollmentState {
+  ENROLLMENT_STATE_UNSPECIFIED = 0;
+  ENROLLMENT_STATE_PENDING = 1;
+  ENROLLMENT_STATE_APPROVED = 2;
+  ENROLLMENT_STATE_DENIED = 3;
+}
+
+message EnrollNodeRequest {
+  string hostname = 1;
+  string registration_token = 2;
+  OsRelease os_release = 3;
+  string architecture = 4;
+  string agent_version = 5;
+}
+
+message EnrollNodeResponse {
+  EnrollmentState state = 1;
+  string node_id = 2;
+  string pairing_code = 3;
+  google.protobuf.Duration retry_after = 4;
+  string reason = 5;
+}
+
+enum CapabilityState {
+  CAPABILITY_STATE_UNSPECIFIED = 0;
+  CAPABILITY_STATE_AVAILABLE = 1;
+  CAPABILITY_STATE_UNAVAILABLE = 2;
+}
+
+message ProbeCapability {
+  ProbeType probe_type = 1;
+  CapabilityState state = 2;
+  string reason = 3;
+}
+
+message ReportNodeStatus {
+  uint64 sequence = 1;
+  string boot_id = 2;
+  string hostname = 3;
+  OsRelease os_release = 4;
+  string kernel_release = 5;
+  string architecture = 6;
+  string agent_version = 7;
+  bool supports_ipv4 = 8;
+  bool supports_ipv6 = 9;
+  bool supports_http3 = 10;
+  bool allow_private_targets_local = 11;
+  repeated ProbeCapability capabilities = 12;
+  repeated string active_dispatch_ids = 13;
+  IcmpMode icmp_v4_mode = 14;
+  IcmpMode icmp_v6_mode = 15;
+  uint64 uptime_seconds = 16;
+}
+
+message ReportNodeStatusAck {
+  uint64 sequence = 1;
+  NodeState state = 2;
+}
+
+message NodeConfigUpdated {
+  NodeState state = 1;
+  // Optional fresh challenge allowing server-initiated re-attestation on
+  // long-lived connections (e.g. dynamic residential egress IP changes).
+  EgressAttestation egress_attestation = 2;
+}
+
+enum IpVersion {
+  IP_VERSION_UNSPECIFIED = 0;
+  IP_VERSION_AUTO = 1;
+  IP_VERSION_IPV4 = 2;
+  IP_VERSION_IPV6 = 3;
+}
+
+enum HttpVersion {
+  HTTP_VERSION_UNSPECIFIED = 0;
+  HTTP_VERSION_AUTO = 1;
+  HTTP_VERSION_HTTP1 = 2;
+  HTTP_VERSION_HTTP2 = 3;
+  HTTP_VERSION_HTTP3 = 4;
+}
+
+enum DnsTransport {
+  DNS_TRANSPORT_UNSPECIFIED = 0;
+  DNS_TRANSPORT_UDP = 1;
+  DNS_TRANSPORT_TCP = 2;
+  DNS_TRANSPORT_DOT = 3;
+}
+
+message PingOptions {
+  IpVersion ip_version = 1;
+  uint32 count = 2;
+  uint32 interval_ms = 3;
+  uint32 timeout_ms = 4;
+  optional uint32 payload_bytes = 5;
+}
+
+message ContinuousPingOptions {
+  IpVersion ip_version = 1;
+  uint32 interval_ms = 2;
+  uint32 timeout_ms = 3;
+}
+
+message MtrOptions {
+  IpVersion ip_version = 1;
+  uint32 max_hops = 2;
+  uint32 cycles = 3;
+  uint32 interval_ms = 4;
+  optional uint32 timeout_ms = 5;
+}
+
+message TcpOptions {
+  IpVersion ip_version = 1;
+  uint32 port = 2;
+  uint32 timeout_ms = 3;
+}
+
+message DnsOptions {
+  string record_type = 1;
+  DnsTransport transport = 2;
+  string resolver = 3;
+  uint32 timeout_ms = 4;
+  bool dnssec = 5;
+}
+
+message HttpHeader {
+  string name = 1;
+  string value = 2;
+}
+
+message HttpOptions {
+  IpVersion ip_version = 1;
+  HttpVersion http_version = 2;
+  string method = 3;
+  string referer = 4;
+  string user_agent = 5;
+  string cookie = 6;
+  optional uint32 max_redirects = 7;
+  uint32 timeout_ms = 8;
+  string body = 9;
+  string content_type = 10;
+  repeated HttpHeader custom_headers = 11;
+}
+
+message OpenDispatch {
+  string dispatch_id = 1;
+  ProbeType probe_type = 2;
+  string target = 3;
+  string canonical_target = 4;
+  google.protobuf.Duration lease = 5;
+  bool allow_private_targets = 6;
+
+  oneof options {
+    PingOptions ping = 10;
+    ContinuousPingOptions continuous_ping = 11;
+    MtrOptions mtr = 12;
+    TcpOptions tcp = 13;
+    DnsOptions dns = 14;
+    HttpOptions http = 15;
+  }
+}
+
+message RenewDispatch {
+  string dispatch_id = 1;
+  google.protobuf.Duration lease = 2;
+}
+
+enum DispatchCloseReason {
+  DISPATCH_CLOSE_REASON_UNSPECIFIED = 0;
+  DISPATCH_CLOSE_REASON_VIEWERS_LEFT = 1;
+  DISPATCH_CLOSE_REASON_LEASE_EXPIRED = 2;
+  DISPATCH_CLOSE_REASON_COMPLETED = 3;
+  DISPATCH_CLOSE_REASON_CANCELLED = 4;
+}
+
+message CloseDispatch {
+  string dispatch_id = 1;
+  DispatchCloseReason reason = 2;
+}
+
+enum DispatchRejectReason {
+  DISPATCH_REJECT_REASON_UNSPECIFIED = 0;
+  DISPATCH_REJECT_REASON_PRIVATE_TARGET_FORBIDDEN = 1;
+  DISPATCH_REJECT_REASON_CAPABILITY_UNAVAILABLE = 2;
+  DISPATCH_REJECT_REASON_CONCURRENCY_LIMIT = 3;
+  DISPATCH_REJECT_REASON_INVALID_OPTIONS = 4;
+}
+
+message DispatchRejected {
+  string dispatch_id = 1;
+  DispatchRejectReason reason = 2;
+  string message = 3;
+}
+
+enum AddressFamily {
+  ADDRESS_FAMILY_UNSPECIFIED = 0;
+  ADDRESS_FAMILY_IPV4 = 1;
+  ADDRESS_FAMILY_IPV6 = 2;
+}
+
+message ProbeSample {
+  string dispatch_id = 1;
+  uint32 sequence = 2;
+  bool terminal = 3;
+  google.protobuf.Timestamp emitted_at = 4;
+  bool succeeded = 5;
+  string error_code = 6;
+  string error_message = 7;
+
+  oneof result {
+    PingSample ping = 10;
+    ContinuousPingSample continuous_ping = 11;
+    MtrSample mtr = 12;
+    TcpSample tcp = 13;
+    DnsSample dns = 14;
+    HttpSample http = 15;
+  }
+}
+
+message PingReply {
+  uint32 sequence = 1;
+  optional double rtt_ms = 2;
+  optional uint32 ttl = 3;
+  bool lost = 4;
+}
+
+message PingSample {
+  string resolved_ip = 1;
+  AddressFamily address_family = 2;
+  uint32 sent_count = 3;
+  uint32 received_count = 4;
+  uint32 lost_count = 5;
+  double packet_loss_rate = 6;
+  optional double min_ms = 7;
+  optional double avg_ms = 8;
+  optional double max_ms = 9;
+  optional double stddev_ms = 10;
+  optional uint32 ttl = 11;
+  repeated PingReply replies = 12;
+}
+
+message ContinuousPingSample {
+  string resolved_ip = 1;
+  AddressFamily address_family = 2;
+  optional double rtt_ms = 3;
+  optional uint32 ttl = 4;
+  bool lost = 5;
+}
+
+message MtrHop {
+  uint32 hop = 1;
+  string ip = 2;
+  string hostname = 3;
+  uint32 sent_count = 4;
+  uint32 received_count = 5;
+  uint32 lost_count = 6;
+  double packet_loss_rate = 7;
+  optional double last_ms = 8;
+  optional double avg_ms = 9;
+  optional double min_ms = 10;
+  optional double max_ms = 11;
+  optional double stddev_ms = 12;
+}
+
+message MtrSample {
+  string resolved_ip = 1;
+  AddressFamily address_family = 2;
+  repeated MtrHop hops = 3;
+}
+
+message TcpSample {
+  string resolved_ip = 1;
+  AddressFamily address_family = 2;
+  uint32 port = 3;
+  bool connected = 4;
+  optional double dns_ms = 5;
+  optional double connect_ms = 6;
+  optional double total_ms = 7;
+}
+
+message DnsRecord {
+  string name = 1;
+  string type = 2;
+  uint32 ttl = 3;
+  string value = 4;
+}
+
+message DnsSample {
+  string resolver_used = 1;
+  DnsTransport transport = 2;
+  string rcode = 3;
+  double query_ms = 4;
+  bool authoritative = 5;
+  bool truncated = 6;
+  bool recursion_available = 7;
+  bool authenticated_data = 8;
+  repeated DnsRecord answers = 9;
+  repeated DnsRecord authorities = 10;
+  repeated DnsRecord additionals = 11;
+}
+
+message HttpTlsInfo {
+  string version = 1;
+  string cipher_suite = 2;
+  string subject = 3;
+  string issuer = 4;
+  repeated string subject_alt_names = 5;
+  google.protobuf.Timestamp not_before = 6;
+  google.protobuf.Timestamp not_after = 7;
+}
+
+message HttpSample {
+  string resolved_ip = 1;
+  AddressFamily address_family = 2;
+  string final_url = 3;
+  string protocol = 4;
+  uint32 status_code = 5;
+  string status_text = 6;
+  string content_type = 7;
+  // Value reported by the HTTP Content-Length header when present and >= 0.
+  optional int64 content_length = 8;
+  uint32 redirect_count = 9;
+  optional double dns_ms = 10;
+  optional double tcp_ms = 11;
+  optional double tls_ms = 12;
+  optional double ttfb_ms = 13;
+  optional double transfer_ms = 14;
+  optional double total_ms = 15;
+  repeated HttpHeader headers = 16;
+  HttpTlsInfo tls = 17;
+  // Actual number of response body bytes read by the agent (capped).
+  uint64 body_bytes = 18;
+}
+
+message Ping {
+  uint64 monotonic_ms = 1;
+}
+
+message Pong {
+  uint64 monotonic_ms = 1;
+}
+
+message Fragment {
+  uint64 message_id = 1;
+  bytes data = 2;
+  bool final = 3;
+}
+
+enum CloseReason {
+  CLOSE_REASON_UNSPECIFIED = 0;
+  CLOSE_REASON_DONE = 1;
+  CLOSE_REASON_CLIENT_EXIT = 2;
+  CLOSE_REASON_SERVER_SHUTDOWN = 3;
+  CLOSE_REASON_SERVER_UPGRADE = 4;
+  CLOSE_REASON_PING_TIMEOUT = 5;
+  CLOSE_REASON_HELLO_TIMEOUT = 6;
+  CLOSE_REASON_PROTOCOL_ERROR = 7;
+  CLOSE_REASON_MESSAGE_TOO_BIG = 8;
+  CLOSE_REASON_AUTHENTICATION_FAILED = 9;
+  CLOSE_REASON_PERMISSION_DENIED = 10;
+  CLOSE_REASON_CONNECTION_REPLACED = 11;
+  CLOSE_REASON_POLICY_VIOLATION = 12;
+  CLOSE_REASON_INTERNAL_ERROR = 13;
+  CLOSE_REASON_OVERLOADED = 14;
+  CLOSE_REASON_ENDPOINT_TOO_SLOW = 15;
+}
+
+message Close {
+  CloseReason reason = 1;
+  string reason_phrase = 2;
+  google.protobuf.Duration retry_delay = 3;
+}

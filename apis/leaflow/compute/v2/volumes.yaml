@@ -21,6 +21,7 @@ paths:
           explode: false
           schema:
             $ref: ./identifiers.yaml#/components/schemas/AvailabilityZoneId
+        - $ref: ./openapi.yaml#/components/parameters/SubscriptionIds
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -139,11 +140,11 @@ paths:
     delete:
       summary: Delete a volume
       description: |-
-        Deletion is rejected while the volume is attached, or while snapshots created from it still exist.
+        Immediately deletes the volume. Deletion is rejected while the volume is attached, or while snapshots created from it still exist.
 
         Refused with `COMPUTE_PURCHASE_PENDING` while the purchase that created it still awaits checkout or payment; `meta.checkout_session_id` names its Checkout Session and `meta.order_id` its order once checkout created one. Expire the session or cancel the order in Billing instead.
 
-        While subscription items pay for the volume (those in its `release_set`), deleting it cancels them rather than being refused: `cancellation_execution` chooses whether Compute creates and confirms a Billing Cancellation Session at once (`automatic`, the default) or opens one in `open` status (`deferred`) so the customer can preview both modes and confirm in Billing. Either way, the session is returned in `cancellation_session`. In `deferred` execution, `return_url` is saved on the session. Asking again while a cancellation session is active answers with it again.
+        While subscription items pay for the volume (those in its `release_set`), deleting it immediately starts a Billing cancellation for those items, transitions the volume to `deleting`, and returns the Billing cancellation ID in `cancellation_id`. To preview refundable amounts first, call Billing's `preview-cancellation` with the items in `release_set`. Refused with 422 `BILLING_EARLY_CANCELLATION_DISALLOWED`, `BILLING_REFUND_QUOTA_EXCEEDED`, or `BILLING_COOLING_OFF_QUOTA_EXCEEDED` when Billing disallows early cancellation or the account's refund quota is exceeded; to stop future renewals without canceling early, turn off `auto_renew` on the subscription in Billing. Repeating the request while deletion is in progress returns the same `cancellation_id`.
       operationId: delete-volume
       tags:
         - volumes
@@ -153,13 +154,11 @@ paths:
           required: true
           schema:
             $ref: ./identifiers.yaml#/components/schemas/VolumeId
-        - $ref: ./openapi.yaml#/components/parameters/CancellationExecution
-        - $ref: ./openapi.yaml#/components/parameters/ReturnUrl
       responses:
         "409":
           $ref: ./openapi.yaml#/components/responses/Conflict
         "202":
-          description: Deletion was accepted. Without a subscription item the volume is `deleting` until it is deleted, and `cancellation_session` is null. When subscription items pay for it, `cancellation_session` holds the created or opened session (`requested`/`scheduled` for `automatic`, `open` for `deferred`).
+          description: Deletion was accepted. The volume is `deleting` until it is deleted. `cancellation_id` names the Billing cancellation started for the subscription items in `release_set`, or null when no subscription item pays for it.
           content:
             application/json:
               schema:
@@ -287,20 +286,21 @@ components:
   schemas:
     DeleteVolumeResponseBody:
       description:
-        The volume as it is when the deletion is accepted, and the Billing Cancellation Session created or opened
-        when subscription items pay for it.
+        The volume as it is when the deletion is accepted, and the Billing cancellation ID when subscription items pay
+        for it.
       type: object
       properties:
         volume:
           $ref: "#/components/schemas/VolumeResource"
-        cancellation_session:
-          description: The Billing Cancellation Session for the volume's subscription items; null when no subscription item pays for it.
-          oneOf:
-            - type: "null"
-            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellationSession
+        cancellation_id:
+          description: The Billing cancellation ID started for the volume's subscription items; null when no subscription item pays for it.
+          type:
+            - string
+            - "null"
+          format: uuid
       required:
         - volume
-        - cancellation_session
+        - cancellation_id
       additionalProperties: false
     VolumeResource:
       type: object
@@ -386,11 +386,11 @@ components:
           format: uuid
         release_set:
           description:
-            "The subscription items a cancellation through Billing has to cover to release this volume: its
-            own, each with the resource it pays for, so that each line of a cancellation can name what it releases.
-            Snapshots have no individual items. A boot volume is released only with its instance,
-            so for a boot volume the set is that of the instance. Items that have ended are not
-            listed, and the set is empty when no item pays for any of them."
+            "The subscription items canceled in Billing when deleting this volume (pass them to Billing's
+            `preview-cancellation` to preview refunds): its own, each with the resource it pays for. Snapshots have
+            their own subscription items when metered separately. A boot volume with `on_instance_release: delete` is
+            released only with its instance, so for a boot volume the set is that of the instance. Items that have
+            ended are not listed, and the set is empty when no item pays for any of them."
           type: array
           items:
             $ref: ./release-sets.yaml#/components/schemas/ReleaseSetItem
@@ -567,6 +567,10 @@ components:
         - volume_snapshot_id
       additionalProperties: false
     AttachVolumeRequestBody:
+      description: |-
+        Attaches an existing volume to the instance. Attached volumes default to `on_instance_release: detach`;
+        separately billed prepaid volumes (whose `subscription_id` differs from the instance's) only allow
+        `on_instance_release: detach` (422 if `delete` is requested).
       type: object
       properties:
         volume_id:

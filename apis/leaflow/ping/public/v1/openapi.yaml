@@ -1,0 +1,873 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Ping Public API
+  version: 1.0.0
+  description: |-
+    Public global network probing API powering `ping.je`, supporting anonymous and signed-in probing plus personal contributed nodes.
+
+    ## Authentication & Rate Limits
+
+    - **Directory & Map endpoints (`/v1/nodes*`, `/v1/carriers`)** require no authentication
+      (`security: []`).
+    - **Live probing & challenge endpoints (`/v1/challenge`, `/v1/dispatches*`)** accept optional account authentication
+      (`accessTokenAuth`). Unauthenticated visitors can probe immediately under base IP-scoped
+      RPM and concurrency limits; signed-in personal accounts receive elevated RPM and concurrency
+      quotas and lower Altcha v2 challenge difficulty when verification is enabled. Public probe
+      results are ephemeral and never persisted.
+    - **Contributed node contribution endpoints (`/v1/account/*`)** require an account access token
+      (`accessTokenAuth`) issued at `auth.leaflow.net`. Application tokens are rejected with 403
+      `APPLICATION_TOKEN_NOT_ACCEPTED`.
+
+    For commercial project-scoped private nodes, retained probe runs, multi-dimensional analytics,
+    and scheduled continuous monitors, use the Leaflow Ping API (`https://ping.leaflow.cloud`).
+
+    ## Automatic Network & Location Detection
+
+    Geographic coordinates, administrative subdivisions, ASN, ISP name, and carrier tags are
+    automatically derived from each agent's live egress IP and cannot be edited manually by
+    contributors.
+servers:
+  - url: https://api.ping.je
+    description: Public Network Probing API (ping.je)
+security:
+  - accessTokenAuth: []
+tags:
+  - name: Directory
+    description: Public probe node directory, map snapshots, and carrier catalogs.
+  - name: Dispatches
+    description: Ephemeral real-time network probing (anonymous or signed-in with tiered RPM).
+  - name: Account Nodes
+    description: Manage contributed probe nodes contributed by the signed-in account.
+  - name: Account Enrollment
+    description: One-time registration tokens and pairing-code approval for contributed nodes.
+paths:
+  /v1/nodes:
+    $ref: ./directory.yaml#/paths/~1v1~1nodes
+  /v1/nodes/geo:
+    $ref: ./directory.yaml#/paths/~1v1~1nodes~1geo
+  /v1/nodes/summary:
+    $ref: ./directory.yaml#/paths/~1v1~1nodes~1summary
+  /v1/carriers:
+    $ref: ./directory.yaml#/paths/~1v1~1carriers
+  /v1/challenge:
+    $ref: ./dispatches.yaml#/paths/~1v1~1challenge
+  /v1/dispatches:preflight:
+    $ref: ./dispatches.yaml#/paths/~1v1~1dispatches:preflight
+  /v1/dispatches:
+    $ref: ./dispatches.yaml#/paths/~1v1~1dispatches
+  /v1/dispatches/{dispatchId}:heartbeat:
+    $ref: ./dispatches.yaml#/paths/~1v1~1dispatches~1{dispatchId}:heartbeat
+  /v1/dispatches/{dispatchId}:close:
+    $ref: ./dispatches.yaml#/paths/~1v1~1dispatches~1{dispatchId}:close
+  /v1/dispatches/{dispatchId}/samples:
+    $ref: ./dispatches.yaml#/paths/~1v1~1dispatches~1{dispatchId}~1samples
+  /v1/account/nodes:
+    $ref: ./account.yaml#/paths/~1v1~1account~1nodes
+  /v1/account/nodes/{nodeId}:
+    $ref: ./account.yaml#/paths/~1v1~1account~1nodes~1{nodeId}
+  /v1/account/node-registrations:
+    $ref: ./account.yaml#/paths/~1v1~1account~1node-registrations
+  /v1/account/node-registrations/{registrationId}:
+    $ref: ./account.yaml#/paths/~1v1~1account~1node-registrations~1{registrationId}
+  /v1/account/enrollments:find:
+    $ref: ./account.yaml#/paths/~1v1~1account~1enrollments:find
+  /v1/account/enrollments/{enrollmentId}:approve:
+    $ref: ./account.yaml#/paths/~1v1~1account~1enrollments~1{enrollmentId}:approve
+  /v1/account/enrollments/{enrollmentId}:deny:
+    $ref: ./account.yaml#/paths/~1v1~1account~1enrollments~1{enrollmentId}:deny
+components:
+  securitySchemes:
+    accessTokenAuth:
+      $ref: ../../../type/v1/security.yaml#/components/securitySchemes/AccessToken
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  parameters:
+    NodeIdPath:
+      $ref: ../../v1/openapi.yaml#/components/parameters/NodeIdPath
+    DispatchIdPath:
+      $ref: ../../v1/openapi.yaml#/components/parameters/DispatchIdPath
+    RegistrationIdPath:
+      $ref: ../../v1/openapi.yaml#/components/parameters/RegistrationIdPath
+    EnrollmentIdPath:
+      $ref: ../../v1/openapi.yaml#/components/parameters/EnrollmentIdPath
+    PairingCodeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/PairingCodeQuery
+    ContinentCodeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/ContinentCodeQuery
+    CountryCodeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/CountryCodeQuery
+    RegionCodeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/RegionCodeQuery
+    CarrierCodeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/CarrierCodeQuery
+    NetworkTypeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/NetworkTypeQuery
+    ProbeTypeQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/ProbeTypeQuery
+    OnlineQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/OnlineQuery
+    SchedulableOnlyQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/SchedulableOnlyQuery
+    WaitQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/WaitQuery
+    AltchaPayloadHeader:
+      name: X-Altcha-Payload
+      in: header
+      required: false
+      description: |-
+        Optional base64-encoded JSON Altcha v2 proof-of-work payload (`{"challenge": ..., "solution": ...}`)
+        solving a challenge returned by `GET /v1/challenge`. Required when verification is enabled;
+        missing, invalid, expired, or reused solutions fail with 403 (`ALTCHA_REQUIRED`,
+        `ALTCHA_INVALID`, `ALTCHA_EXPIRED`, or `ALTCHA_REPLAYED`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 16384
+  schemas:
+    Error:
+      $ref: ../../../type/v1/error.yaml#/components/schemas/Error
+    CursorPagination:
+      $ref: ../../../type/v1/pagination.yaml#/components/schemas/CursorPagination
+    OffsetPagination:
+      $ref: ../../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+    ProbeType:
+      $ref: ../../v1/openapi.yaml#/components/schemas/ProbeType
+    ProbeOptions:
+      $ref: ../../v1/openapi.yaml#/components/schemas/ProbeOptions
+    CarrierBrief:
+      $ref: ../../v1/openapi.yaml#/components/schemas/CarrierBrief
+    CarrierResource:
+      $ref: ../../v1/openapi.yaml#/components/schemas/CarrierResource
+    CarrierListResponse:
+      $ref: ../../v1/openapi.yaml#/components/schemas/CarrierListResponse
+    NodeSponsor:
+      $ref: ../../v1/openapi.yaml#/components/schemas/NodeSponsor
+    NodeLocation:
+      $ref: ../../v1/openapi.yaml#/components/schemas/NodeLocation
+    NetworkType:
+      $ref: ../../v1/openapi.yaml#/components/schemas/NetworkType
+    ViewerContext:
+      $ref: ../../v1/openapi.yaml#/components/schemas/ViewerContext
+    NodeNetworkSummary:
+      $ref: ../../v1/openapi.yaml#/components/schemas/NodeNetworkSummary
+    OwnedNodeNetwork:
+      $ref: ../../v1/openapi.yaml#/components/schemas/OwnedNodeNetwork
+    RealtimeGrant:
+      $ref: ../../v1/openapi.yaml#/components/schemas/RealtimeGrant
+    HeartbeatDispatchRequest:
+      $ref: ../../v1/openapi.yaml#/components/schemas/HeartbeatDispatchRequest
+    HeartbeatDispatchResponse:
+      $ref: ../../v1/openapi.yaml#/components/schemas/HeartbeatDispatchResponse
+    CloseDispatchRequest:
+      $ref: ../../v1/openapi.yaml#/components/schemas/CloseDispatchRequest
+    IpMetadata:
+      $ref: ../../v1/openapi.yaml#/components/schemas/IpMetadata
+    NodeSample:
+      $ref: ../../v1/openapi.yaml#/components/schemas/NodeSample
+    DispatchSamplesResponse:
+      $ref: ../../v1/openapi.yaml#/components/schemas/DispatchSamplesResponse
+    RegistrationState:
+      $ref: ../../v1/openapi.yaml#/components/schemas/RegistrationState
+    EnrollmentState:
+      $ref: ../../v1/openapi.yaml#/components/schemas/EnrollmentState
+    EnrollmentResource:
+      $ref: ../../v1/openapi.yaml#/components/schemas/EnrollmentResource
+    FindEnrollmentResponse:
+      $ref: ../../v1/openapi.yaml#/components/schemas/FindEnrollmentResponse
+    PublicNodeScope:
+      type: string
+      enum:
+        - official
+        - contributed
+    PublicSelectionStrategy:
+      type: string
+      description: |-
+        Controls how candidate public nodes are stratified and capped:
+        - `auto` (default): `per_region_carrier` for single-country/subdivision filters (such as
+          China provinces x carriers) and `global_balanced` for global or multi-continent probes.
+        - `per_region_carrier`: one optimal representative per `(country, region, carrier)` bucket.
+        - `global_balanced`: continent-balanced country representatives (1-2 per country) up to `max_nodes`.
+        - `per_country`: one representative per `(country, primary_carrier)` bucket up to `max_nodes`.
+      enum:
+        - auto
+        - per_region_carrier
+        - global_balanced
+        - per_country
+    PublicNodeResource:
+      type: object
+      required:
+        - id
+        - scope
+        - name
+        - sponsor
+        - location
+        - network
+        - capabilities
+        - online
+        - schedulable
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: "#/components/schemas/PublicNodeScope"
+        name:
+          type: string
+        sponsor:
+          anyOf:
+            - $ref: "#/components/schemas/NodeSponsor"
+            - type: "null"
+        location:
+          $ref: "#/components/schemas/NodeLocation"
+        network:
+          $ref: "#/components/schemas/NodeNetworkSummary"
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeType"
+        online:
+          type: boolean
+        schedulable:
+          type: boolean
+    PublicNodeListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicNodeResource"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+    PublicGeoNodeResource:
+      type: object
+      description: Compact automatically detected public node geography and carrier descriptor for map visualization.
+      required:
+        - id
+        - scope
+        - name
+        - continent_code
+        - country_code
+        - region_code
+        - region_name
+        - city
+        - latitude
+        - longitude
+        - asn
+        - isp_name
+        - network_type
+        - primary_carrier_code
+        - carrier_codes
+        - sponsor_name
+        - capabilities
+        - supports_ipv4
+        - supports_ipv6
+        - online
+        - schedulable
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: "#/components/schemas/PublicNodeScope"
+        name:
+          type: string
+        continent_code:
+          type:
+            - string
+            - "null"
+        country_code:
+          type:
+            - string
+            - "null"
+        region_code:
+          description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or `null` when unknown.
+          type:
+            - string
+            - "null"
+        region_name:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        latitude:
+          type:
+            - number
+            - "null"
+          format: double
+        longitude:
+          type:
+            - number
+            - "null"
+          format: double
+        asn:
+          type:
+            - integer
+            - "null"
+          format: int64
+        isp_name:
+          type:
+            - string
+            - "null"
+        network_type:
+          $ref: "#/components/schemas/NetworkType"
+        primary_carrier_code:
+          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
+          type:
+            - string
+            - "null"
+        carrier_codes:
+          type: array
+          items:
+            type: string
+        sponsor_name:
+          type:
+            - string
+            - "null"
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeType"
+        supports_ipv4:
+          type: boolean
+        supports_ipv6:
+          type: boolean
+        online:
+          type: boolean
+        schedulable:
+          type: boolean
+    PublicGeoNodeListResponse:
+      type: object
+      required:
+        - items
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicGeoNodeResource"
+        viewer:
+          $ref: "#/components/schemas/ViewerContext"
+    CountryNodeSummaryResource:
+      type: object
+      required:
+        - country_code
+        - continent_code
+        - node_count
+        - online_node_count
+        - schedulable_node_count
+      additionalProperties: false
+      properties:
+        country_code:
+          type: string
+        continent_code:
+          type:
+            - string
+            - "null"
+        node_count:
+          type: integer
+          format: int64
+          minimum: 0
+        online_node_count:
+          type: integer
+          format: int64
+          minimum: 0
+        schedulable_node_count:
+          type: integer
+          format: int64
+          minimum: 0
+    CountryNodeSummaryListResponse:
+      type: object
+      required:
+        - items
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CountryNodeSummaryResource"
+    PublicNodeSelector:
+      type: object
+      additionalProperties: false
+      properties:
+        node_ids:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 26
+            maxLength: 26
+        continents:
+          type: array
+          maxItems: 7
+          items:
+            type: string
+            minLength: 2
+            maxLength: 2
+        countries:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 2
+            maxLength: 2
+        regions:
+          description: ISO 3166-2 subdivision codes (e.g. `CN-GD`).
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 2
+            maxLength: 16
+        excluded_countries:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 2
+            maxLength: 2
+        carrier_codes:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        selection_strategy:
+          $ref: "#/components/schemas/PublicSelectionStrategy"
+        max_nodes:
+          description: Optional node cap clamped by probe type and platform policy limits.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+    AltchaChallengeParameters:
+      type: object
+      description: Standard Altcha v2 KDF challenge parameters (camelCase per the Altcha v2 specification).
+      required:
+        - algorithm
+        - nonce
+        - salt
+        - cost
+        - keyLength
+        - keyPrefix
+      additionalProperties: false
+      properties:
+        algorithm:
+          description: Key derivation algorithm identifier (e.g. `PBKDF2/SHA-256`).
+          type: string
+        nonce:
+          description: Hex-encoded random challenge nonce.
+          type: string
+        salt:
+          description: Hex-encoded random KDF salt.
+          type: string
+        cost:
+          description: KDF iteration or cost factor.
+          type: integer
+          format: int32
+          minimum: 1
+        keyLength:
+          description: Derived key length in bytes.
+          type: integer
+          format: int32
+          minimum: 1
+        keyPrefix:
+          description: Lowercase hex prefix that the derived key must start with.
+          type: string
+        keySignature:
+          description: Optional HMAC signature over the derived key for O(1) server-side verification.
+          type: string
+        memoryCost:
+          description: Optional KDF memory cost parameter for memory-hard algorithms.
+          type: integer
+          format: int32
+          minimum: 0
+        parallelism:
+          description: Optional KDF parallelism parameter for memory-hard algorithms.
+          type: integer
+          format: int32
+          minimum: 0
+        expiresAt:
+          description: Optional challenge expiration time as a Unix timestamp in seconds.
+          type: integer
+          format: int64
+        data:
+          description: Optional signed auxiliary metadata attached by the server (e.g. `{"tier":"anonymous"}`).
+          type: object
+          additionalProperties: true
+    AltchaChallenge:
+      type: object
+      description: Standard Altcha v2 proof-of-work challenge payload.
+      required:
+        - parameters
+      additionalProperties: false
+      properties:
+        parameters:
+          $ref: "#/components/schemas/AltchaChallengeParameters"
+        signature:
+          description: Hex-encoded HMAC signature over the canonical JSON serialization of `parameters`.
+          type: string
+    CreatePublicDispatchRequest:
+      type: object
+      required:
+        - probe_type
+        - target
+      additionalProperties: false
+      properties:
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        target:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        options:
+          $ref: "#/components/schemas/ProbeOptions"
+        selector:
+          $ref: "#/components/schemas/PublicNodeSelector"
+    PreflightPublicDispatchResponse:
+      type: object
+      required:
+        - eligible_node_count
+        - selected_node_count
+        - selection_strategy_applied
+        - canonical_target
+        - node_ids
+      additionalProperties: false
+      properties:
+        eligible_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        selected_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        selection_strategy_applied:
+          $ref: "#/components/schemas/PublicSelectionStrategy"
+        canonical_target:
+          type: string
+        node_ids:
+          type: array
+          items:
+            type: string
+    PublicDispatchResource:
+      type: object
+      required:
+        - id
+        - viewer_id
+        - probe_type
+        - target
+        - canonical_target
+        - eligible_node_count
+        - dispatched_node_count
+        - selection_strategy_applied
+        - node_ids
+        - joined
+        - heartbeat_seconds
+        - realtime
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        viewer_id:
+          type: string
+          format: uuid
+        probe_type:
+          $ref: "#/components/schemas/ProbeType"
+        target:
+          type: string
+        canonical_target:
+          type: string
+        eligible_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        dispatched_node_count:
+          type: integer
+          format: int32
+          minimum: 0
+        selection_strategy_applied:
+          $ref: "#/components/schemas/PublicSelectionStrategy"
+        node_ids:
+          type: array
+          items:
+            type: string
+        joined:
+          type: boolean
+        heartbeat_seconds:
+          type: integer
+          format: int32
+          minimum: 5
+        realtime:
+          $ref: "#/components/schemas/RealtimeGrant"
+        completed:
+          description: Present when `wait` is supplied; true once all dispatched nodes have emitted a terminal sample.
+          type: boolean
+        samples:
+          description: Present when `wait` is supplied; latest buffered samples keyed by node ULID.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NodeSample"
+        ip_metadata:
+          description: Present when `wait` is supplied; enriched geographic and ASN metadata keyed by IP address.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/IpMetadata"
+    TaintEffect:
+      type: string
+      description: Scheduling effect applied by a node taint.
+      enum:
+        - no_schedule
+        - prefer_no_schedule
+    NodeTaintBrief:
+      type: object
+      required:
+        - key
+        - value
+        - effect
+        - note
+        - applied_at
+        - expires_at
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+        effect:
+          $ref: "#/components/schemas/TaintEffect"
+        note:
+          type:
+            - string
+            - "null"
+        applied_at:
+          type: string
+          format: date-time
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    AccountNodeResource:
+      type: object
+      required:
+        - id
+        - name
+        - sponsor
+        - location
+        - network
+        - capabilities
+        - agent_version
+        - os_pretty_name
+        - architecture
+        - online
+        - schedulable
+        - schedulable_blockers
+        - taints
+        - online_at
+        - last_seen_at
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sponsor:
+          anyOf:
+            - $ref: "#/components/schemas/NodeSponsor"
+            - type: "null"
+        location:
+          $ref: "#/components/schemas/NodeLocation"
+        network:
+          $ref: "#/components/schemas/OwnedNodeNetwork"
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProbeType"
+        agent_version:
+          type:
+            - string
+            - "null"
+        os_pretty_name:
+          type:
+            - string
+            - "null"
+        architecture:
+          type:
+            - string
+            - "null"
+        online:
+          type: boolean
+        schedulable:
+          type: boolean
+        schedulable_blockers:
+          type: array
+          items:
+            type: string
+        taints:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeTaintBrief"
+        online_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        last_seen_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    AccountNodeListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountNodeResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    UpdateAccountNodeRequest:
+      type: object
+      description: Editable display and sponsor attribution fields. Location, ASN, ISP, and carriers are automatically detected and read-only.
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        sponsor_name:
+          type:
+            - string
+            - "null"
+          maxLength: 64
+        sponsor_url:
+          type:
+            - string
+            - "null"
+          maxLength: 512
+    AccountNodeRegistrationResource:
+      type: object
+      required:
+        - id
+        - node_id
+        - name
+        - state
+        - expires_at
+        - used_at
+        - revoked_at
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+        name:
+          type: string
+        state:
+          $ref: "#/components/schemas/RegistrationState"
+        expires_at:
+          type: string
+          format: date-time
+        used_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        revoked_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    AccountNodeRegistrationListResponse:
+      type: object
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountNodeRegistrationResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    CreateAccountNodeRegistrationRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        sponsor_name:
+          type: string
+          maxLength: 64
+        sponsor_url:
+          type: string
+          maxLength: 512
+        expires_in_seconds:
+          description: Token lifetime in seconds (600 to 604800; defaults to 86400).
+          type: integer
+          format: int64
+          minimum: 600
+          maximum: 604800
+    CreateAccountNodeRegistrationResponse:
+      type: object
+      required:
+        - registration
+        - token
+        - install_command
+      additionalProperties: false
+      properties:
+        registration:
+          $ref: "#/components/schemas/AccountNodeRegistrationResource"
+        token:
+          description: One-time registration token (`lpr_...`). Returned only once.
+          type: string
+        install_command:
+          type: string
+    ApproveAccountEnrollmentRequest:
+      type: object
+      required:
+        - name
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        sponsor_name:
+          type: string
+          maxLength: 64
+        sponsor_url:
+          type: string
+          maxLength: 512

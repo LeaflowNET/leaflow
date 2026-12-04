@@ -6,6 +6,7 @@ paths:
       tags:
         - elastic-ips
       parameters:
+        - $ref: ./openapi.yaml#/components/parameters/SubscriptionIds
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -91,11 +92,11 @@ paths:
     delete:
       summary: Release an elastic IP
       description: |-
-        Releases the elastic IP after dissociating it. The elastic IP is `deleting` until the release is complete. Deleting the association or replacing it alone does not release the address.
+        Immediately releases the elastic IP after disassociating it. The elastic IP is `deleting` until the release is complete. Deleting the association or replacing it alone does not release the address.
 
         Refused with `COMPUTE_PURCHASE_PENDING` while the purchase that created it still awaits checkout or payment; `meta.checkout_session_id` names its Checkout Session and `meta.order_id` its order once checkout created one. Expire the session or cancel the order in Billing instead.
 
-        While subscription items pay for the elastic IP (those in its `release_set`), deleting it cancels them rather than being refused: `cancellation_execution` chooses whether Compute creates and confirms a Billing Cancellation Session at once (`automatic`, the default) or opens one in `open` status (`deferred`) so the customer can preview both modes and confirm in Billing. Either way, the session is returned in `cancellation_session`. In `deferred` execution, `return_url` is saved on the session. Asking again while a cancellation session is active answers with it again.
+        While subscription items pay for the elastic IP (those in its `release_set`), deleting it immediately starts a Billing cancellation for those items, transitions the elastic IP to `deleting`, and returns the Billing cancellation ID in `cancellation_id`. To preview refundable amounts first, call Billing's `preview-cancellation` with the items in `release_set`. Refused with 422 `BILLING_EARLY_CANCELLATION_DISALLOWED`, `BILLING_REFUND_QUOTA_EXCEEDED`, or `BILLING_COOLING_OFF_QUOTA_EXCEEDED` when Billing disallows early cancellation or the account's refund quota is exceeded; to stop future renewals without canceling early, turn off `auto_renew` on the subscription in Billing. Repeating the request while release is in progress returns the same `cancellation_id`.
       operationId: delete-elastic-ip
       tags:
         - elastic-ips
@@ -105,8 +106,6 @@ paths:
           required: true
           schema:
             $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
-        - $ref: ./openapi.yaml#/components/parameters/CancellationExecution
-        - $ref: ./openapi.yaml#/components/parameters/ReturnUrl
       responses:
         "409":
           $ref: ./openapi.yaml#/components/responses/Conflict
@@ -117,7 +116,7 @@ paths:
               schema:
                 $ref: ../../type/v1/error.yaml#/components/schemas/Error
         "202":
-          description: The release was accepted. Every elastic IP has a subscription item for its address, so `cancellation_session` names the Billing Cancellation Session (`requested`/`scheduled` for `automatic`, `open` for `deferred`).
+          description: The release was accepted. The elastic IP is `deleting` until it is released. `cancellation_id` names the Billing cancellation started for the subscription items in `release_set`, or null when no subscription item pays for it.
           content:
             application/json:
               schema:
@@ -404,20 +403,21 @@ components:
   schemas:
     DeleteElasticIpResponseBody:
       description:
-        The elastic IP as it is when the deletion is accepted, and the Billing Cancellation Session created or opened
-        when subscription items pay for it.
+        The elastic IP as it is when the release is accepted, and the Billing cancellation ID when subscription items
+        pay for it.
       type: object
       properties:
         elastic_ip:
           $ref: "#/components/schemas/ElasticIp"
-        cancellation_session:
-          description: The Billing Cancellation Session for the elastic IP's subscription items; null when no subscription item pays for it.
-          oneOf:
-            - type: "null"
-            - $ref: ./billing-terms.yaml#/components/schemas/BillingCancellationSession
+        cancellation_id:
+          description: The Billing cancellation ID started for the elastic IP's subscription items; null when no subscription item pays for it.
+          type:
+            - string
+            - "null"
+          format: uuid
       required:
         - elastic_ip
-        - cancellation_session
+        - cancellation_id
       additionalProperties: false
     Ipv4HostAddress:
       type: string
@@ -533,10 +533,9 @@ components:
           format: uuid
         release_set:
           description:
-            The subscription items a cancellation through Billing has to cover to release this elastic IP, both
-            the address's and the network's, each with the resource it pays for, so that each line of a cancellation
-            can name what it releases. An item that has ended is not listed, and the set is empty when no item pays for
-            the elastic IP.
+            The subscription items canceled in Billing when releasing this elastic IP (pass them to Billing's
+            `preview-cancellation` to preview refunds), both the address's and the network's, each with the resource it
+            pays for. An item that has ended is not listed, and the set is empty when no item pays for the elastic IP.
           type: array
           items:
             $ref: ./release-sets.yaml#/components/schemas/ReleaseSetItem

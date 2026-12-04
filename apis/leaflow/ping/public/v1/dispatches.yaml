@@ -1,0 +1,174 @@
+paths:
+  /v1/challenge:
+    get:
+      summary: Fetch an Altcha v2 proof-of-work verification challenge
+      description: |-
+        Issues a standard Altcha v2 proof-of-work challenge (`parameters` and `signature`) to solve
+        and send in the `X-Altcha-Payload` header of `POST /v1/dispatches`. Authentication is
+        optional: signed-in accounts receive lower baseline difficulty. Returns `204 No Content`
+        when verification is disabled on this deployment. Responses carry `Cache-Control: no-store`.
+      operationId: get-challenge
+      tags:
+        - Dispatches
+      security:
+        - {}
+        - accessTokenAuth: []
+      responses:
+        "200":
+          description: Verification challenge issued
+          content:
+            application/json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/AltchaChallenge
+        "204":
+          description: Verification disabled; callers may invoke `POST /v1/dispatches` without `X-Altcha-Payload`
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /v1/dispatches:preflight:
+    post:
+      summary: Validate a probe target and preview selected public nodes
+      description: |-
+        Validates the target (rejecting private, loopback, link-local, and blocked targets) and
+        previews the stratified public node set without starting probes. Authentication is
+        optional; signed-in accounts receive higher RPM quotas. Fails with 422
+        `NO_MATCHING_NODES` when no eligible public nodes match.
+      operationId: preflight-dispatch
+      tags:
+        - Dispatches
+      security:
+        - {}
+        - accessTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./openapi.yaml#/components/schemas/CreatePublicDispatchRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/PreflightPublicDispatchResponse
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /v1/dispatches:
+    post:
+      summary: Start or join an ephemeral public probe dispatch
+      description: |-
+        Dispatches a live probe across stratified public nodes (or joins an active deduplicated
+        dispatch for the same target and parameters) and returns a single-dispatch read-only
+        real-time subscription grant. Authentication is optional: unauthenticated callers are
+        subject to stricter IP-based RPM and concurrency limits, while signed-in accounts using
+        `accessTokenAuth` receive higher RPM and concurrency quotas. When `wait` (`0..30` seconds)
+        is supplied for a finite probe type, the server waits synchronously up to that window for
+        terminal node samples and includes `completed`, `samples`, and `ip_metadata` in the
+        response (`wait > 0` is rejected with 400 `INVALID_ARGUMENT` for `continuous_ping`). When
+        Altcha v2 verification is enabled (`GET /v1/challenge` returns `200`), callers must supply
+        `X-Altcha-Payload`; missing, invalid, expired, or reused solutions fail with 403
+        (`ALTCHA_REQUIRED`, `ALTCHA_INVALID`, `ALTCHA_EXPIRED`, or `ALTCHA_REPLAYED`). Results are
+        ephemeral and never persisted.
+      operationId: create-dispatch
+      tags:
+        - Dispatches
+      security:
+        - {}
+        - accessTokenAuth: []
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/WaitQuery
+        - $ref: ./openapi.yaml#/components/parameters/AltchaPayloadHeader
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./openapi.yaml#/components/schemas/CreatePublicDispatchRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/PublicDispatchResource
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /v1/dispatches/{dispatchId}:heartbeat:
+    post:
+      summary: Renew viewer lease and optionally rotate real-time ticket
+      description: |-
+        Extends the caller's viewer lease on an active dispatch so probes continue running while
+        at least one viewer remains attached. Pass `renew_ticket: true` before ticket expiry to
+        rotate the real-time grant. Returns 410 `DISPATCH_EXPIRED` once ended.
+      operationId: heartbeat-dispatch
+      tags:
+        - Dispatches
+      security:
+        - {}
+        - accessTokenAuth: []
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/DispatchIdPath
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./openapi.yaml#/components/schemas/HeartbeatDispatchRequest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/HeartbeatDispatchResponse
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /v1/dispatches/{dispatchId}:close:
+    post:
+      summary: Detach a viewer from an active dispatch
+      description: |-
+        Removes `viewer_id` from the active dispatch. Running probes are stopped only when the
+        last viewer detaches or all viewer leases expire. Idempotent.
+      operationId: close-dispatch
+      tags:
+        - Dispatches
+      security:
+        - {}
+        - accessTokenAuth: []
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/DispatchIdPath
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./openapi.yaml#/components/schemas/CloseDispatchRequest
+      responses:
+        "204":
+          description: Detached
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error
+  /v1/dispatches/{dispatchId}/samples:
+    get:
+      summary: Backfill buffered samples and IP metadata for a dispatch
+      description: |-
+        Returns the latest buffered samples per node, sliding-window points for continuous pings,
+        and automatically enriched geographic/ASN metadata for target and hop IPs observed in this
+        dispatch. Returns 410 `DISPATCH_EXPIRED` after the backfill window expires.
+      operationId: get-dispatch-samples
+      tags:
+        - Dispatches
+      security:
+        - {}
+        - accessTokenAuth: []
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/DispatchIdPath
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/DispatchSamplesResponse
+        default:
+          $ref: ./openapi.yaml#/components/responses/Error

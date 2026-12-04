@@ -2,39 +2,51 @@ openapi: 3.2.1
 info:
   title: Billing Cancellation Types
   version: v1
-  description: Shared cancellation choices for services that end subscriptions through Billing. Types only; this document declares no operations.
+  description: Shared cancellation types for services that end subscriptions through Billing. Types only; this document declares no operations.
 paths: {}
 components:
   schemas:
-    CancellationMode:
+    CancellationStatus:
       description: |-
-        When subscriptions end. `immediate` ends them now and refunds the unused value under their refund terms;
-        `period_end` ends them at the end of their paid period. The cancellation terms fixed when a subscription was
-        bought decide which modes it allows: a prepaid one whose terms allow only the end of its paid period ends only
-        then. Pay-as-you-go items have no paid period: they end only immediately on their own, and at the end of the
-        paid period when canceled together with prepaid items. Billing refuses a mode that is not allowed with HTTP 422
-        `BILLING_CANCELLATION_MODE_FIXED`.
+        Lifecycle state of a cancellation (and each of its items):
+
+        - `releasing`: Cancellation is confirmed and locked; the owning service is releasing the resources.
+        - `completed`: All items have ended and any applicable credit notes and refunds have been issued.
+        - `canceled`: Aborted by the owning service before any destructive release began; items continue.
       type: string
       enum:
-        - immediate
-        - period_end
+        - releasing
+        - completed
+        - canceled
     CancellationRefundPolicy:
       description: |-
-        The refund policy applied to the cancellation session in place of each item's own. `full` returns the full paid
-        amount including tax and setup charges regardless of used time; `none` returns nothing of the unused value.
-        Null or absent when every item is refunded under its own refund policy.
+        Operator override refund policy applied to the cancellation in place of each item's own (read-only on tenant
+        cancellation responses). `full` returns the full paid amount including tax and setup charges regardless of used
+        time; `none` returns nothing of the unused value. Null or absent when every item is refunded under its own
+        refund policy.
       type: string
       enum:
         - full
         - none
     AppliedRefundPolicy:
-      description: The refund policy that actually applied to a cancellation session item (`none`, `prorated`, `short_rate`, or `full`).
+      description: The refund policy that actually applied to a cancellation item (`none`, `prorated`, `short_rate`, or `full`).
       type: string
       enum:
         - none
         - prorated
         - short_rate
         - full
+    EarlyCancellationPolicy:
+      description: |-
+        Whether early (immediate) cancellation of a delivered prepaid purchase is permitted while its paid term
+        remains: `allowed` permits immediate cancellation with refunds following the refund policy; `disallowed`
+        refuses early cancellation during the paid term (unless an active cooling-off window applies) — turn off
+        `auto_renew` on the subscription to prevent renewal at term end. When absent, no early cancellation policy was
+        agreed.
+      type: string
+      enum:
+        - allowed
+        - disallowed
     CoolingOffStatus:
       description: |-
         Cooling-off eligibility of a subscription item when previewing cancellation. `eligible`: currently inside an
@@ -62,55 +74,3 @@ components:
         - policy_violation
         - customer_requested
         - operator_action
-    CancellationSessionMode:
-      description: |-
-        How a service executes a Billing Cancellation Session. `automatic` creates and confirms the session immediately
-        under Billing's rules (`immediate` when allowed, `period_end` when terms allow only the end of the paid period,
-        or refused when the cooling-off quota is exceeded). `deferred` opens a Cancellation Session in `open` status
-        without locking or refunding yet so the customer can preview options and confirm in Billing; a session not
-        confirmed by its deadline expires.
-      type: string
-      enum:
-        - automatic
-        - deferred
-    CancellationSessionStatus:
-      description: |-
-        Lifecycle state of a Cancellation Session (and each of its items):
-
-        - `open`: deferred session waiting for confirmation; nothing is locked or refunded yet.
-        - `expired`: ended without confirmation.
-        - `requested`: confirmed `immediate` cancellation; release has not begun.
-        - `scheduled`: confirmed `period_end` cancellation; release has not begun.
-        - `releasing`: release has begun; irreversible and can no longer be withdrawn or refused.
-        - `completed`: all items have ended and any refunds or credit notes have been issued.
-        - `canceled`: withdrawn before release began; the items continue.
-        - `failed`: refused by the owning service before release; the items continue and can be canceled again.
-      type: string
-      enum:
-        - open
-        - expired
-        - requested
-        - scheduled
-        - releasing
-        - completed
-        - canceled
-        - failed
-    CancellationOptions:
-      description: |-
-        Shared cancellation session choices for services that end subscriptions through Billing. Omitting this object or
-        `mode` selects `automatic` execution.
-      type: object
-      properties:
-        mode:
-          default: automatic
-          allOf:
-            - $ref: "#/components/schemas/CancellationSessionMode"
-        return_url:
-          description: |-
-            Where the client goes after the customer finishes a deferred cancellation. Any absolute URI with a
-            scheme, including mobile and desktop application schemes. Billing stores it without checking the
-            target; each client validates its own.
-          type: string
-          format: uri
-          maxLength: 2048
-      additionalProperties: false

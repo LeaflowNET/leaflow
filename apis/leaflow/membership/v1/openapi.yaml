@@ -118,6 +118,35 @@ paths:
                 $ref: "#/components/schemas/Membership"
         default:
           $ref: "#/components/responses/Error"
+    delete:
+      summary: Cancel a membership
+      description: |-
+        Immediately cancels an active membership, revokes unused benefits, and ends its Billing subscription. Returns
+        200 with the updated membership and `cancellation_id`. To preview refundable amounts first, call Billing's
+        `preview-cancellation`. Repeating this request on a membership that is already ended by cancellation returns it
+        with the same `cancellation_id`.
+
+        Refused with 409 `MEMBERSHIP_NOT_ACTIVE` when the membership is not active (for a pending purchase awaiting
+        checkout or payment, expire its Checkout Session or cancel its order in Billing instead), or 422
+        `BILLING_EARLY_CANCELLATION_DISALLOWED`, `BILLING_REFUND_QUOTA_EXCEEDED`, or
+        `BILLING_COOLING_OFF_QUOTA_EXCEEDED` when Billing disallows early cancellation or the account's refund quota is
+        exceeded (turn off `auto_renew` on the subscription in Billing to stop future renewals without canceling
+        early). Returns 403 `MEMBERSHIP_ACCOUNT_DELETING` while the caller's account deletion is pending, or 403
+        `MEMBERSHIP_ACCOUNT_UNUSABLE` when the account is deleted, suspended or banned.
+      operationId: delete-membership
+      tags:
+        - Membership
+      parameters:
+        - $ref: "#/components/parameters/MembershipId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MembershipCancellation"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/memberships/{membershipId}/periods:
     get:
       summary: List membership periods
@@ -707,6 +736,22 @@ components:
         - membership
         - checkout_session_id
         - order_id
+      additionalProperties: false
+    MembershipCancellation:
+      description: The canceled membership and its Billing cancellation ID.
+      type: object
+      properties:
+        membership:
+          $ref: "#/components/schemas/Membership"
+        cancellation_id:
+          description: The Billing cancellation ID started for the membership's subscription; null when no subscription item was canceled.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - membership
+        - cancellation_id
       additionalProperties: false
     MembershipCreate:
       type: object
