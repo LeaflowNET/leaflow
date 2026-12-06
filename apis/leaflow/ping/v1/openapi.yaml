@@ -20,10 +20,10 @@ info:
 
     ## Automatic Network & Location Detection
 
-    A node's geographic location (`location`), egress IPs, ASN, ISP name, and carrier associations
+    A node's geographic location (`location`), egress IPs, and ASN
     (`network`) are automatically determined by the platform from the agent's verified egress IP
     addresses and refreshed whenever egress IPs change. Neither project members nor node
-    contributors can manually override location, ASN, ISP, or carrier metadata.
+    contributors can manually override location or ASN.
 
     ## Private Targets & Isolation
 
@@ -46,7 +46,7 @@ tags:
   - name: Probe Runs
     description: Retained probe run snapshots and full sample playback.
   - name: Observations
-    description: Multi-dimensional latency, packet-loss, and regional/carrier map analytics.
+    description: Multi-dimensional latency, packet-loss, and regional/ASN map analytics.
   - name: Monitors
     description: Scheduled continuous probing monitors for ongoing observation.
 paths:
@@ -56,8 +56,6 @@ paths:
     $ref: ./nodes.yaml#/paths/~1api~1v1~1nodes~1geo
   /api/v1/nodes/{nodeId}:
     $ref: ./nodes.yaml#/paths/~1api~1v1~1nodes~1{nodeId}
-  /api/v1/carriers:
-    $ref: ./nodes.yaml#/paths/~1api~1v1~1carriers
   /api/v1/node-registrations:
     $ref: ./nodes.yaml#/paths/~1api~1v1~1node-registrations
   /api/v1/node-registrations/{registrationId}:
@@ -205,21 +203,15 @@ components:
         type: string
         minLength: 2
         maxLength: 16
-    CarrierCodeQuery:
-      name: carrier_code
+    ASNQuery:
+      name: asn
       in: query
       required: false
       schema:
-        type: string
-        minLength: 1
-        maxLength: 64
-    NetworkTypeQuery:
-      name: network_type
-      in: query
-      required: false
-      description: Filter nodes by automatically detected network classification.
-      schema:
-        $ref: "#/components/schemas/NetworkType"
+        type: integer
+        format: int64
+        minimum: 1
+        maximum: 4294967295
     TagQuery:
       name: tag
       in: query
@@ -365,6 +357,9 @@ components:
         - tcp
         - dns
         - http
+        - batch_ping
+        - find_ping
+        - batch_tcpping
     MonitorProbeType:
       type: string
       description: Finite probe types eligible for scheduled continuous monitoring.
@@ -379,15 +374,15 @@ components:
       description: |-
         Controls stratified node selection and capping:
         - `auto` (default): `all_private` when only `project` scope is requested; otherwise
-          `per_region_carrier` for single-country/subdivision scopes and `global_balanced` for
+          `per_region_asn` for single-country/subdivision scopes and `global_balanced` for
           global or multi-continent scopes (preserving project private nodes first).
-        - `per_region_carrier`: one optimal representative per `(country, region, carrier)` bucket.
+        - `per_region_asn`: one optimal representative per `(country, region, ASN)` bucket.
         - `global_balanced`: continent-balanced country representatives (1-2 per country) up to `max_nodes`.
-        - `per_country`: one representative per `(country, primary_carrier)` bucket up to `max_nodes`.
+        - `per_country`: one representative per `country` bucket up to `max_nodes`.
         - `all_private`: include all matching project private nodes without geographic deduplication.
       enum:
         - auto
-        - per_region_carrier
+        - per_region_asn
         - global_balanced
         - per_country
         - all_private
@@ -435,6 +430,24 @@ components:
         - DELETE
         - PATCH
         - OPTIONS
+    HttpPacing:
+      type: string
+      description: |-
+        Dispatch pacing strategy for HTTP probes (`probe_type == "http"` only).
+        Defaults to `fast` when omitted:
+        - `fast`: fan out to all selected nodes concurrently.
+        - `slow`: stagger node fan-out in small batches across regions/ASNs to avoid triggering target WAF or rate limits.
+      enum:
+        - fast
+        - slow
+    CidrGateway:
+      type: string
+      description: |-
+        Which usable IPv4 host inside an expanded CIDR block is treated as the gateway when
+        `cidr_filter` is enabled (`probe_type == "batch_ping"` only). Defaults to `first`.
+      enum:
+        - first
+        - last
     AddressFamily:
       type: string
       enum:
@@ -455,75 +468,7 @@ components:
         - node
         - region
         - country
-        - carrier
-    CarrierBrief:
-      type: object
-      required:
-        - id
-        - code
-        - display_name
-        - short_name
-        - is_primary
-      additionalProperties: false
-      properties:
-        id:
-          type: string
-          format: uuid
-        code:
-          type: string
-        display_name:
-          type: string
-        short_name:
-          type: string
-        is_primary:
-          type: boolean
-    CarrierResource:
-      type: object
-      required:
-        - id
-        - code
-        - country_code
-        - display_name
-        - short_name
-        - sort_order
-        - node_count
-        - schedulable_node_count
-      additionalProperties: false
-      properties:
-        id:
-          type: string
-          format: uuid
-        code:
-          type: string
-        country_code:
-          type:
-            - string
-            - "null"
-        display_name:
-          type: string
-        short_name:
-          type: string
-        sort_order:
-          type: integer
-          format: int32
-        node_count:
-          type: integer
-          format: int64
-          minimum: 0
-        schedulable_node_count:
-          type: integer
-          format: int64
-          minimum: 0
-    CarrierListResponse:
-      type: object
-      required:
-        - items
-      additionalProperties: false
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/CarrierResource"
+        - asn
     NodeSponsor:
       type: object
       required:
@@ -581,13 +526,6 @@ components:
             - number
             - "null"
           format: double
-    NetworkType:
-      type: string
-      description: Automatically derived network access classification (`eyeball`, `datacenter`, or `education`).
-      enum:
-        - eyeball
-        - datacenter
-        - education
     ViewerContext:
       type: object
       description: Server-detected caller geographic hint used for default map scope selection and local country highlighting.
@@ -606,13 +544,9 @@ components:
             - "null"
     NodeNetworkSummary:
       type: object
-      description: Automatically detected ASN, ISP, network type, and carrier classification derived from the node's live egress IP. Read-only.
+      description: Automatically detected routing ASN derived from the node's live egress IP. Read-only.
       required:
         - asn
-        - isp_name
-        - network_type
-        - primary_carrier_code
-        - carriers
         - supports_ipv4
         - supports_ipv6
         - supports_http3
@@ -623,21 +557,6 @@ components:
             - integer
             - "null"
           format: int64
-        isp_name:
-          type:
-            - string
-            - "null"
-        network_type:
-          $ref: "#/components/schemas/NetworkType"
-        primary_carrier_code:
-          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
-          type:
-            - string
-            - "null"
-        carriers:
-          type: array
-          items:
-            $ref: "#/components/schemas/CarrierBrief"
         supports_ipv4:
           type: boolean
         supports_ipv6:
@@ -646,15 +565,11 @@ components:
           type: boolean
     OwnedNodeNetwork:
       type: object
-      description: Automatically detected egress IP, ASN, ISP, network type, and carrier metadata visible to the node owner. Read-only.
+      description: Automatically detected egress IP and ASN visible to the node owner. Read-only.
       required:
         - egress_ipv4
         - egress_ipv6
         - asn
-        - isp_name
-        - network_type
-        - primary_carrier_code
-        - carriers
         - supports_ipv4
         - supports_ipv6
         - supports_http3
@@ -674,21 +589,6 @@ components:
             - integer
             - "null"
           format: int64
-        isp_name:
-          type:
-            - string
-            - "null"
-        network_type:
-          $ref: "#/components/schemas/NetworkType"
-        primary_carrier_code:
-          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
-          type:
-            - string
-            - "null"
-        carriers:
-          type: array
-          items:
-            $ref: "#/components/schemas/CarrierBrief"
         supports_ipv4:
           type: boolean
         supports_ipv6:
@@ -849,7 +749,7 @@ components:
           format: date-time
     UpdateProjectNodeRequest:
       type: object
-      description: Editable display and policy fields for a project private node. Location, ASN, ISP, and carriers are automatically detected and read-only.
+      description: Editable display and policy fields for a project private node. Location and ASN are automatically detected and read-only.
       minProperties: 1
       additionalProperties: false
       properties:
@@ -869,7 +769,7 @@ components:
           type: boolean
     GeoNodeResource:
       type: object
-      description: Compact automatically detected node geography and carrier descriptor for map visualization.
+      description: Compact automatically detected node geography and routing ASN for map visualization.
       required:
         - id
         - scope
@@ -883,10 +783,6 @@ components:
         - latitude
         - longitude
         - asn
-        - isp_name
-        - network_type
-        - primary_carrier_code
-        - carrier_codes
         - capabilities
         - supports_ipv4
         - supports_ipv6
@@ -941,21 +837,6 @@ components:
             - integer
             - "null"
           format: int64
-        isp_name:
-          type:
-            - string
-            - "null"
-        network_type:
-          $ref: "#/components/schemas/NetworkType"
-        primary_carrier_code:
-          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
-          type:
-            - string
-            - "null"
-        carrier_codes:
-          type: array
-          items:
-            type: string
         capabilities:
           type: array
           items:
@@ -1237,6 +1118,15 @@ components:
           format: int32
           minimum: 1
           maximum: 65535
+        ports:
+          description: Ordered TCP destination ports for `batch_tcpping` (max 4, defaults to `[443, 80]` when both `ports` and `port` are omitted).
+          type: array
+          maxItems: 4
+          items:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 65535
         dns_record_type:
           $ref: "#/components/schemas/DnsRecordType"
         dns_transport:
@@ -1250,6 +1140,8 @@ components:
           $ref: "#/components/schemas/HttpVersion"
         http_method:
           $ref: "#/components/schemas/HttpMethod"
+        http_pacing:
+          $ref: "#/components/schemas/HttpPacing"
         referer:
           type: string
           maxLength: 2048
@@ -1276,6 +1168,11 @@ components:
           maxItems: 16
           items:
             $ref: "#/components/schemas/HttpHeader"
+        cidr_filter:
+          description: Exclude network, gateway, and broadcast addresses when expanding IPv4 CIDRs in `batch_ping` / `batch_tcpping` (default `true`).
+          type: boolean
+        cidr_gateway:
+          $ref: "#/components/schemas/CidrGateway"
     NodeSelector:
       type: object
       additionalProperties: false
@@ -1332,13 +1229,14 @@ components:
             type: string
             minLength: 2
             maxLength: 2
-        carrier_codes:
+        asns:
           type: array
           maxItems: 32
           items:
-            type: string
-            minLength: 1
-            maxLength: 64
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 4294967295
         selection_strategy:
           $ref: "#/components/schemas/SelectionStrategy"
         max_nodes:
@@ -1359,7 +1257,7 @@ components:
         target:
           type: string
           minLength: 1
-          maxLength: 2048
+          maxLength: 32768
         options:
           $ref: "#/components/schemas/ProbeOptions"
         selector:
@@ -1416,6 +1314,9 @@ components:
           type: array
           items:
             type: string
+        batch_meta:
+          description: Present for `batch_ping` and `find_ping`; expanded target metadata and any skipped inputs.
+          $ref: "#/components/schemas/BatchMeta"
     RealtimeGrant:
       type: object
       required:
@@ -1506,6 +1407,9 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/IpMetadata"
+        batch_meta:
+          description: Present for `batch_ping` and `find_ping`; expanded target metadata and any skipped inputs.
+          $ref: "#/components/schemas/BatchMeta"
     HeartbeatDispatchRequest:
       type: object
       required:
@@ -2053,6 +1957,315 @@ components:
           anyOf:
             - $ref: "#/components/schemas/HttpTlsInfo"
             - type: "null"
+    BatchSkippedTarget:
+      type: object
+      description: An input entry excluded while expanding a `batch_ping` or `find_ping` request.
+      required:
+        - input
+        - reason
+      additionalProperties: false
+      properties:
+        input:
+          type: string
+        reason:
+          type: string
+    BatchMeta:
+      type: object
+      description: Server-expanded target metadata for `batch_ping` and `find_ping` dispatches.
+      required:
+        - targets
+        - total_targets
+        - skipped
+      additionalProperties: false
+      properties:
+        targets:
+          description: Ordered expanded targets for `batch_ping`; empty for `find_ping`.
+          type: array
+          items:
+            type: string
+        total_targets:
+          type: integer
+          format: int32
+          minimum: 0
+        cidr_list:
+          description: Covered `/24` CIDR buckets for `find_ping`.
+          type: array
+          items:
+            type: string
+        range_start:
+          description: Inclusive start IPv4 address for `find_ping`.
+          type:
+            - string
+            - "null"
+        range_end:
+          description: Inclusive end IPv4 address for `find_ping`.
+          type:
+            - string
+            - "null"
+        skipped:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchSkippedTarget"
+    BatchPingItem:
+      type: object
+      required:
+        - index
+        - target
+        - resolved_ip
+        - address_family
+        - sent_count
+        - received_count
+        - lost_count
+        - packet_loss_rate
+        - min_ms
+        - avg_ms
+        - max_ms
+        - ttl
+        - error_code
+        - error_message
+      additionalProperties: false
+      properties:
+        index:
+          type: integer
+          format: int32
+          minimum: 0
+        target:
+          type: string
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        sent_count:
+          type: integer
+          format: int32
+          minimum: 0
+        received_count:
+          type: integer
+          format: int32
+          minimum: 0
+        lost_count:
+          type: integer
+          format: int32
+          minimum: 0
+        packet_loss_rate:
+          type: number
+          format: double
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        ttl:
+          type:
+            - integer
+            - "null"
+          format: int32
+        error_code:
+          type:
+            - string
+            - "null"
+        error_message:
+          type:
+            - string
+            - "null"
+    BatchPingSample:
+      type: object
+      required:
+        - total_count
+        - completed_count
+        - alive_count
+        - delta
+        - items
+      additionalProperties: false
+      properties:
+        total_count:
+          type: integer
+          format: int32
+          minimum: 0
+        completed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        alive_count:
+          type: integer
+          format: int32
+          minimum: 0
+        delta:
+          description: True for incremental real-time stream updates; false for cumulative snapshots.
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchPingItem"
+    BatchTcpPingStatus:
+      type: string
+      description: TCP handshake outcome observed for a `batch_tcpping` target (`open` = SYN-ACK, `refused` = TCP RST / ECONNREFUSED 1-RTT, `timeout` = no reply, `error` = resolution/policy/rate-limit failure).
+      enum:
+        - open
+        - refused
+        - timeout
+        - error
+    BatchTcpPingItem:
+      type: object
+      required:
+        - index
+        - target
+        - resolved_ip
+        - address_family
+        - sent_count
+        - received_count
+        - lost_count
+        - packet_loss_rate
+        - port
+        - status
+        - min_ms
+        - avg_ms
+        - max_ms
+        - error_code
+        - error_message
+      additionalProperties: false
+      properties:
+        index:
+          type: integer
+          format: int32
+          minimum: 0
+        target:
+          type: string
+        resolved_ip:
+          type:
+            - string
+            - "null"
+        address_family:
+          anyOf:
+            - $ref: "#/components/schemas/AddressFamily"
+            - type: "null"
+        sent_count:
+          type: integer
+          format: int32
+          minimum: 0
+        received_count:
+          type: integer
+          format: int32
+          minimum: 0
+        lost_count:
+          type: integer
+          format: int32
+          minimum: 0
+        packet_loss_rate:
+          type: number
+          format: double
+        port:
+          type:
+            - integer
+            - "null"
+          format: int32
+        status:
+          $ref: "#/components/schemas/BatchTcpPingStatus"
+        min_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        avg_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        max_ms:
+          type:
+            - number
+            - "null"
+          format: double
+        error_code:
+          type:
+            - string
+            - "null"
+        error_message:
+          type:
+            - string
+            - "null"
+    BatchTcpPingSample:
+      type: object
+      required:
+        - total_count
+        - completed_count
+        - alive_count
+        - open_count
+        - refused_count
+        - delta
+        - items
+      additionalProperties: false
+      properties:
+        total_count:
+          type: integer
+          format: int32
+          minimum: 0
+        completed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        alive_count:
+          type: integer
+          format: int32
+          minimum: 0
+        open_count:
+          type: integer
+          format: int32
+          minimum: 0
+        refused_count:
+          type: integer
+          format: int32
+          minimum: 0
+        delta:
+          description: True for incremental real-time stream updates; false for cumulative snapshots.
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchTcpPingItem"
+    FindPingSample:
+      type: object
+      required:
+        - total_count
+        - scanned_count
+        - alive_count
+        - delta
+        - alive_ips
+      additionalProperties: false
+      properties:
+        total_count:
+          type: integer
+          format: int32
+          minimum: 0
+        scanned_count:
+          type: integer
+          format: int32
+          minimum: 0
+        alive_count:
+          type: integer
+          format: int32
+          minimum: 0
+        delta:
+          description: True for incremental real-time stream updates; false for cumulative snapshots.
+          type: boolean
+        alive_ips:
+          type: array
+          items:
+            type: string
     NodeSample:
       type: object
       required:
@@ -2114,6 +2327,18 @@ components:
           anyOf:
             - $ref: "#/components/schemas/HttpSample"
             - type: "null"
+        batch_ping:
+          anyOf:
+            - $ref: "#/components/schemas/BatchPingSample"
+            - type: "null"
+        batch_tcpping:
+          anyOf:
+            - $ref: "#/components/schemas/BatchTcpPingSample"
+            - type: "null"
+        find_ping:
+          anyOf:
+            - $ref: "#/components/schemas/FindPingSample"
+            - type: "null"
     DispatchSamplesResponse:
       type: object
       required:
@@ -2138,6 +2363,9 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/IpMetadata"
+        batch_meta:
+          description: Present for `batch_ping` and `find_ping`; expanded target metadata and any skipped inputs.
+          $ref: "#/components/schemas/BatchMeta"
     ProbeRunMetricsSummary:
       type: object
       required:
@@ -2273,9 +2501,6 @@ components:
         - latitude
         - longitude
         - asn
-        - isp_name
-        - primary_carrier_code
-        - carrier_codes
       additionalProperties: false
       properties:
         id:
@@ -2320,18 +2545,6 @@ components:
             - integer
             - "null"
           format: int64
-        isp_name:
-          type:
-            - string
-            - "null"
-        primary_carrier_code:
-          type:
-            - string
-            - "null"
-        carrier_codes:
-          type: array
-          items:
-            type: string
     ProbeRunResource:
       type: object
       required:
@@ -2497,11 +2710,11 @@ components:
             $ref: "#/components/schemas/ObservationTimeseriesPoint"
     ObservationMapBucket:
       type: object
-      description: Historical aggregate keyed by country, subdivision, and carrier for instant client-side map slicing.
+      description: Historical aggregate keyed by country, subdivision, and ASN for instant client-side map slicing.
       required:
         - country_code
         - region_code
-        - carrier_code
+        - asn
         - node_count
         - sample_count
         - success_rate
@@ -2520,8 +2733,10 @@ components:
         region_code:
           description: ISO 3166-2 subdivision code (e.g. `CN-GD`), or empty string when unknown.
           type: string
-        carrier_code:
-          type: string
+        asn:
+          description: Routing ASN at observation time, or null when unknown.
+          type: [integer, "null"]
+          format: int64
         node_count:
           type: integer
           format: int32

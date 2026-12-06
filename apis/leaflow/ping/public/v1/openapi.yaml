@@ -7,7 +7,7 @@ info:
 
     ## Authentication & Rate Limits
 
-    - **Directory & Map endpoints (`/v1/nodes*`, `/v1/carriers`)** require no authentication
+    - **Directory & Map endpoints (`/v1/nodes*`)** require no authentication
       (`security: []`).
     - **Live probing & challenge endpoints (`/v1/challenge`, `/v1/dispatches*`)** accept optional account authentication
       (`accessTokenAuth`). Unauthenticated visitors can probe immediately under base IP-scoped
@@ -23,7 +23,7 @@ info:
 
     ## Automatic Network & Location Detection
 
-    Geographic coordinates, administrative subdivisions, ASN, ISP name, and carrier tags are
+    Geographic coordinates, administrative subdivisions, and ASN are
     automatically derived from each agent's live egress IP and cannot be edited manually by
     contributors.
 servers:
@@ -33,7 +33,7 @@ security:
   - accessTokenAuth: []
 tags:
   - name: Directory
-    description: Public probe node directory, map snapshots, and carrier catalogs.
+    description: Public probe node directory, map snapshots.
   - name: Dispatches
     description: Ephemeral real-time network probing (anonymous or signed-in with tiered RPM).
   - name: Account Nodes
@@ -47,8 +47,6 @@ paths:
     $ref: ./directory.yaml#/paths/~1v1~1nodes~1geo
   /v1/nodes/summary:
     $ref: ./directory.yaml#/paths/~1v1~1nodes~1summary
-  /v1/carriers:
-    $ref: ./directory.yaml#/paths/~1v1~1carriers
   /v1/challenge:
     $ref: ./dispatches.yaml#/paths/~1v1~1challenge
   /v1/dispatches:preflight:
@@ -103,10 +101,8 @@ components:
       $ref: ../../v1/openapi.yaml#/components/parameters/CountryCodeQuery
     RegionCodeQuery:
       $ref: ../../v1/openapi.yaml#/components/parameters/RegionCodeQuery
-    CarrierCodeQuery:
-      $ref: ../../v1/openapi.yaml#/components/parameters/CarrierCodeQuery
-    NetworkTypeQuery:
-      $ref: ../../v1/openapi.yaml#/components/parameters/NetworkTypeQuery
+    ASNQuery:
+      $ref: ../../v1/openapi.yaml#/components/parameters/ASNQuery
     ProbeTypeQuery:
       $ref: ../../v1/openapi.yaml#/components/parameters/ProbeTypeQuery
     OnlineQuery:
@@ -139,18 +135,10 @@ components:
       $ref: ../../v1/openapi.yaml#/components/schemas/ProbeType
     ProbeOptions:
       $ref: ../../v1/openapi.yaml#/components/schemas/ProbeOptions
-    CarrierBrief:
-      $ref: ../../v1/openapi.yaml#/components/schemas/CarrierBrief
-    CarrierResource:
-      $ref: ../../v1/openapi.yaml#/components/schemas/CarrierResource
-    CarrierListResponse:
-      $ref: ../../v1/openapi.yaml#/components/schemas/CarrierListResponse
     NodeSponsor:
       $ref: ../../v1/openapi.yaml#/components/schemas/NodeSponsor
     NodeLocation:
       $ref: ../../v1/openapi.yaml#/components/schemas/NodeLocation
-    NetworkType:
-      $ref: ../../v1/openapi.yaml#/components/schemas/NetworkType
     ViewerContext:
       $ref: ../../v1/openapi.yaml#/components/schemas/ViewerContext
     NodeNetworkSummary:
@@ -171,6 +159,24 @@ components:
       $ref: ../../v1/openapi.yaml#/components/schemas/NodeSample
     DispatchSamplesResponse:
       $ref: ../../v1/openapi.yaml#/components/schemas/DispatchSamplesResponse
+    BatchSkippedTarget:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchSkippedTarget
+    BatchMeta:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchMeta
+    BatchPingItem:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchPingItem
+    BatchPingSample:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchPingSample
+    BatchTcpPingStatus:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchTcpPingStatus
+    BatchTcpPingItem:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchTcpPingItem
+    BatchTcpPingSample:
+      $ref: ../../v1/openapi.yaml#/components/schemas/BatchTcpPingSample
+    FindPingSample:
+      $ref: ../../v1/openapi.yaml#/components/schemas/FindPingSample
+    CidrGateway:
+      $ref: ../../v1/openapi.yaml#/components/schemas/CidrGateway
     RegistrationState:
       $ref: ../../v1/openapi.yaml#/components/schemas/RegistrationState
     EnrollmentState:
@@ -188,14 +194,14 @@ components:
       type: string
       description: |-
         Controls how candidate public nodes are stratified and capped:
-        - `auto` (default): `per_region_carrier` for single-country/subdivision filters (such as
-          China provinces x carriers) and `global_balanced` for global or multi-continent probes.
-        - `per_region_carrier`: one optimal representative per `(country, region, carrier)` bucket.
+        - `auto` (default): `per_region_asn` for single-country/subdivision filters (such as
+          China provinces and ASNs) and `global_balanced` for global or multi-continent probes.
+        - `per_region_asn`: one optimal representative per `(country, region, ASN)` bucket.
         - `global_balanced`: continent-balanced country representatives (1-2 per country) up to `max_nodes`.
-        - `per_country`: one representative per `(country, primary_carrier)` bucket up to `max_nodes`.
+        - `per_country`: one representative per `country` bucket up to `max_nodes`.
       enum:
         - auto
-        - per_region_carrier
+        - per_region_asn
         - global_balanced
         - per_country
     PublicNodeResource:
@@ -244,7 +250,7 @@ components:
           $ref: "#/components/schemas/CursorPagination"
     PublicGeoNodeResource:
       type: object
-      description: Compact automatically detected public node geography and carrier descriptor for map visualization.
+      description: Compact automatically detected public node geography and routing ASN for map visualization.
       required:
         - id
         - scope
@@ -257,10 +263,6 @@ components:
         - latitude
         - longitude
         - asn
-        - isp_name
-        - network_type
-        - primary_carrier_code
-        - carrier_codes
         - sponsor_name
         - sponsor_url
         - supports_ipv4
@@ -311,21 +313,6 @@ components:
             - integer
             - "null"
           format: int64
-        isp_name:
-          type:
-            - string
-            - "null"
-        network_type:
-          $ref: "#/components/schemas/NetworkType"
-        primary_carrier_code:
-          description: Normalized `<iso2>.<slug>` carrier code (e.g. `cn.telecom`), or `null` when uncategorized.
-          type:
-            - string
-            - "null"
-        carrier_codes:
-          type: array
-          items:
-            type: string
         sponsor_name:
           type:
             - string
@@ -432,13 +419,14 @@ components:
             type: string
             minLength: 2
             maxLength: 2
-        carrier_codes:
+        asns:
           type: array
           maxItems: 32
           items:
-            type: string
-            minLength: 1
-            maxLength: 64
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 4294967295
         selection_strategy:
           $ref: "#/components/schemas/PublicSelectionStrategy"
         max_nodes:
@@ -526,7 +514,7 @@ components:
         target:
           type: string
           minLength: 1
-          maxLength: 2048
+          maxLength: 16384
         options:
           $ref: "#/components/schemas/ProbeOptions"
         selector:
@@ -557,6 +545,9 @@ components:
           type: array
           items:
             type: string
+        batch_meta:
+          description: Present for `batch_ping` and `find_ping`; expanded target metadata and any skipped inputs.
+          $ref: "#/components/schemas/BatchMeta"
     PublicDispatchResource:
       type: object
       required:
@@ -620,6 +611,9 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/IpMetadata"
+        batch_meta:
+          description: Present for `batch_ping` and `find_ping`; expanded target metadata and any skipped inputs.
+          $ref: "#/components/schemas/BatchMeta"
     TaintEffect:
       type: string
       description: Scheduling effect applied by a node taint.
@@ -744,7 +738,7 @@ components:
           $ref: "#/components/schemas/OffsetPagination"
     UpdateAccountNodeRequest:
       type: object
-      description: Editable display and sponsor attribution fields. Location, ASN, ISP, and carriers are automatically detected and read-only.
+      description: Editable display and sponsor attribution fields. Location and ASN are automatically detected and read-only.
       minProperties: 1
       additionalProperties: false
       properties:

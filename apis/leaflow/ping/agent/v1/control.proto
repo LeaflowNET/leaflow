@@ -55,8 +55,7 @@ option go_package = "github.com/leaflowapis/leaflow-go/ping/agent/v1;agentv1";
 // address family (HTTP 204 on success, HTTP 409 on replay), and derives
 // egress_ipv4 / egress_ipv6 strictly from the verified TCP source address.
 //
-// Automatic network identity. A node's geographic location, ASN, ISP, and
-// network carriers are never self-declared by the agent or edited by users;
+// Automatic network identity. A node's geographic location and ASN are never self-declared by the agent or edited by users;
 // they are derived server-side from the node's verified egress IP addresses.
 //
 // Lease renewal. RenewDispatch is best-effort / fire-and-forget: if a dispatch
@@ -145,13 +144,6 @@ enum NodeScope {
   NODE_SCOPE_PROJECT = 3;
 }
 
-enum NetworkType {
-  NETWORK_TYPE_UNSPECIFIED = 0;
-  NETWORK_TYPE_EYEBALL = 1;
-  NETWORK_TYPE_DATACENTER = 2;
-  NETWORK_TYPE_EDUCATION = 3;
-}
-
 enum IcmpMode {
   ICMP_MODE_UNSPECIFIED = 0;
   ICMP_MODE_RAW = 1;
@@ -167,9 +159,8 @@ message DetectedNetworkIdentity {
   string region_code = 2;
   string city = 3;
   uint32 asn = 4;
-  string isp_name = 5;
-  repeated string carrier_codes = 6;
-  NetworkType network_type = 7;
+  reserved 5, 6, 7;
+  reserved "isp_name", "carrier_codes", "network_type";
   string egress_ipv4 = 8;
   string egress_ipv6 = 9;
 }
@@ -217,6 +208,9 @@ enum ProbeType {
   PROBE_TYPE_TCP = 4;
   PROBE_TYPE_DNS = 5;
   PROBE_TYPE_HTTP = 6;
+  PROBE_TYPE_BATCH_PING = 7;
+  PROBE_TYPE_FIND_PING = 8;
+  PROBE_TYPE_BATCH_TCPPING = 9;
 }
 
 enum EnrollmentState {
@@ -362,6 +356,32 @@ message HttpOptions {
   repeated HttpHeader custom_headers = 11;
 }
 
+message BatchPingOptions {
+  IpVersion ip_version = 1;
+  uint32 count = 2;
+  uint32 timeout_ms = 3;
+  optional uint32 payload_bytes = 4;
+  repeated string targets = 5;
+}
+
+message FindPingOptions {
+  uint32 count = 1;
+  uint32 timeout_ms = 2;
+  optional uint32 payload_bytes = 3;
+  // Compact IPv4 inclusive ranges or CIDRs assigned to this agent shard,
+  // e.g. "203.0.113.0-203.0.113.255" or "203.0.113.0/24".
+  repeated string ranges = 4;
+}
+
+message BatchTcpPingOptions {
+  IpVersion ip_version = 1;
+  uint32 count = 2;
+  uint32 timeout_ms = 3;
+  // Ordered destination TCP ports tried per target (e.g. [443, 80]); defaults to [443, 80].
+  repeated uint32 ports = 4;
+  repeated string targets = 5;
+}
+
 message OpenDispatch {
   string dispatch_id = 1;
   ProbeType probe_type = 2;
@@ -377,6 +397,9 @@ message OpenDispatch {
     TcpOptions tcp = 13;
     DnsOptions dns = 14;
     HttpOptions http = 15;
+    BatchPingOptions batch_ping = 16;
+    FindPingOptions find_ping = 17;
+    BatchTcpPingOptions batch_tcpping = 18;
   }
 }
 
@@ -434,7 +457,83 @@ message ProbeSample {
     TcpSample tcp = 13;
     DnsSample dns = 14;
     HttpSample http = 15;
+    BatchPingSample batch_ping = 16;
+    FindPingSample find_ping = 17;
+    BatchTcpPingSample batch_tcpping = 18;
   }
+}
+
+message BatchPingItem {
+  uint32 index = 1;
+  string target = 2;
+  string resolved_ip = 3;
+  AddressFamily address_family = 4;
+  uint32 sent_count = 5;
+  uint32 received_count = 6;
+  uint32 lost_count = 7;
+  double packet_loss_rate = 8;
+  optional double min_ms = 9;
+  optional double avg_ms = 10;
+  optional double max_ms = 11;
+  optional uint32 ttl = 12;
+  string error_code = 13;
+  string error_message = 14;
+}
+
+message BatchPingSample {
+  uint32 total_count = 1;
+  uint32 completed_count = 2;
+  uint32 alive_count = 3;
+  bool delta = 4;
+  repeated BatchPingItem items = 5;
+}
+
+message FindPingSample {
+  uint32 total_count = 1;
+  uint32 scanned_count = 2;
+  uint32 alive_count = 3;
+  bool delta = 4;
+  repeated string alive_ips = 5;
+}
+
+enum BatchTcpPingStatus {
+  BATCH_TCP_PING_STATUS_UNSPECIFIED = 0;
+  // Remote accepted TCP 3-way handshake (SYN-ACK).
+  BATCH_TCP_PING_STATUS_OPEN = 1;
+  // Remote actively refused connection with TCP RST (ECONNREFUSED), yielding a 1-RTT sample.
+  BATCH_TCP_PING_STATUS_REFUSED = 2;
+  // No TCP SYN-ACK or RST received before timeout.
+  BATCH_TCP_PING_STATUS_TIMEOUT = 3;
+  // Target could not be probed (invalid, policy blocked, DNS failure, rate limit, unreachable).
+  BATCH_TCP_PING_STATUS_ERROR = 4;
+}
+
+message BatchTcpPingItem {
+  uint32 index = 1;
+  string target = 2;
+  string resolved_ip = 3;
+  AddressFamily address_family = 4;
+  uint32 sent_count = 5;
+  uint32 received_count = 6;
+  uint32 lost_count = 7;
+  double packet_loss_rate = 8;
+  optional uint32 port = 9;
+  BatchTcpPingStatus status = 10;
+  optional double min_ms = 11;
+  optional double avg_ms = 12;
+  optional double max_ms = 13;
+  string error_code = 14;
+  string error_message = 15;
+}
+
+message BatchTcpPingSample {
+  uint32 total_count = 1;
+  uint32 completed_count = 2;
+  uint32 alive_count = 3;
+  uint32 open_count = 4;
+  uint32 refused_count = 5;
+  bool delta = 6;
+  repeated BatchTcpPingItem items = 7;
 }
 
 message PingReply {
