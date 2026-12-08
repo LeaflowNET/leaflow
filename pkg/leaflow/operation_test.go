@@ -119,7 +119,7 @@ func TestReadOnlyIncludesQueryOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, id := range []string{"search-prices", "preview-checkout-session"} {
+	for _, id := range []string{"search-prices", "query-quotes", "preview-order-refund", "preview-withdrawal"} {
 		op, err := client.Operation("billing", id)
 		if err != nil {
 			t.Fatalf("read-only client dropped QUERY operation billing/%s: %v", id, err)

@@ -878,3 +878,94 @@ func TestDynamicPurchaseOneCommandPayAndBrowserDefault(t *testing.T) {
 		t.Fatalf("unexpected checkout_payment: %#v", payment)
 	}
 }
+
+func TestProjectListAndUseSearchProjects(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_TOKEN", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_CREDENTIAL_STORE", "file")
+
+	const projectID = "11111111-1111-4111-8111-111111111111"
+
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "QUERY" || r.URL.Path != "/account/v1/projects" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer account-token" {
+			t.Errorf("authorization=%q, want account-token", got)
+		}
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			t.Errorf("content-type=%q, want application/json", ct)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("invalid json body: %v", err)
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"items": [
+				{
+					"project": {"id": "` + projectID + `", "name": "Demo Project", "slug": "demo-proj"},
+					"grant": {"role": "OWNER"}
+				}
+			],
+			"pagination": {"page": 1, "page_size": 50, "total_count": 1}
+		}`))
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"account": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore(cfg.CurrentName(), auth.StorageFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&auth.Credentials{AccountToken: "account-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+
+	if code := app.Run([]string{"project", "list", "-o", "json"}); code != ExitOK {
+		t.Fatalf("project list code=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(out.String(), projectID) {
+		t.Fatalf("project list output missing project id: %s", out.String())
+	}
+
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"project", "use", "demo-proj", "-o", "json"}); code != ExitOK {
+		t.Fatalf("project use code=%d stderr=%s", code, stderr.String())
+	}
+	var selected struct{ Project, Name string }
+	if err := json.Unmarshal(out.Bytes(), &selected); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	if selected.Project != projectID || selected.Name != "Demo Project" {
+		t.Fatalf("unexpected project use result: %+v", selected)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 QUERY requests, got %d", len(bodies))
+	}
+	if len(bodies[0]) != 0 {
+		t.Fatalf("project list body = %#v, want empty object", bodies[0])
+	}
+	if bodies[1]["keyword"] != "demo-proj" || bodies[1]["page_size"] != float64(200) {
+		t.Fatalf("project use body = %#v, want keyword=demo-proj page_size=200", bodies[1])
+	}
+}

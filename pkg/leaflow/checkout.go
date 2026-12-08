@@ -153,7 +153,7 @@ func findBillingCheckoutURL(consoleURL, operation string, fields map[string]any)
 	}
 
 	// Open CheckoutSession (get-checkout-session, create-checkout-session, update-checkout-session).
-	// preview-checkout-session has id == nil and produces no link.
+	// Stateless quotes from query-quotes have no checkout session id and produce no link.
 	if target := findBillingSessionCheckoutURL(consoleURL, fields); target != "" {
 		return target
 	}

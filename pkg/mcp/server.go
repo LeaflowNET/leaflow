@@ -249,7 +249,7 @@ operation's schema.
 		}
 		if s.hasService("fleet") {
 			guidelines = append(guidelines,
-				"Prefer Fleet for host operations: use fleet/run-machine-command (Base64 stdout/stderr are auto-decoded; pass background: true for long work and inspect via fleet/read-machine-command-output) and fleet/list-tools + fleet/callTool instead of retiring compute/run-instance-command. For SSH login, use the user's personal Fleet directory account (fleet/list-directory-accounts) and account SSH keys — never root.",
+				"Prefer Fleet for host operations: use fleet/run-machine-command (Base64 stdout/stderr are auto-decoded; pass background: true for long work and inspect via fleet/read-machine-command-output) and fleet/list-tools + fleet/call-tool instead of retiring compute/run-instance-command. For SSH login, use the user's personal Fleet directory account (fleet/list-directory-accounts) and account SSH keys — never root.",
 			)
 		}
 	}

@@ -71,113 +71,6 @@ paths:
                 $ref: "#/components/schemas/CheckoutSession"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/checkout-sessions:preview:
-    query:
-      summary: Preview a Checkout Session
-      description: |-
-        What a Checkout Session for a purchase, a change of your subscriptions or their renewal would invoice if it
-        were completed now, returned as a session that is not saved: it has no `id`, and nothing is ordered, reserved
-        or redeemed. Use it to show prices before buying; the service that sells a resource creates the session for its
-        purchase or change, and you create renewal sessions here.
-
-        With `billing_account_id` the preview is for that billing account: its currency, account discounts, tax,
-        funds and free trial grants apply, changes and renewals use the account currently paying for each
-        subscription, and an access token is required. The account must be yours or currently pay for a project you
-        are a member of. Without it, a purchase is priced in `currency` for anyone, signed in or not: no account
-        discount, funds or trial grant apply, and tax that would be added is included only for `address`.
-
-        A promotion code is evaluated without being applied; conditions that depend on the account, such as a first
-        purchase, are checked only with an account and otherwise reported as `unverified`. An invalid or inapplicable
-        code or trial grant fails the request. Future usage of metered prices is estimated with `estimate-usage`.
-      operationId: preview-checkout-session
-      security:
-        - {}
-        - accessTokenAuth: []
-      tags:
-        - checkout-sessions
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CheckoutSessionPreviewRequest"
-            examples:
-              promotion_code:
-                summary: Check whether a promotion code applies to a proposed purchase, without applying it.
-                value:
-                  type: new
-                  billing_account_id: 1
-                  subscriptions:
-                    - items:
-                        - price_id: 019c0000-0000-7000-8000-000000000002
-                          quantity: "1"
-                  promotion_code: WELCOME
-              without_account:
-                summary: Price a proposed purchase for a visitor who is not signed in.
-                value:
-                  type: new
-                  currency: USD
-                  subscriptions:
-                    - items:
-                        - price_id: 019c0000-0000-7000-8000-000000000002
-                          quantity: "1"
-              with_address:
-                summary:
-                  Price a proposed purchase for a visitor who is not signed in, with the tax added where they
-                  are.
-                value:
-                  type: new
-                  currency: EUR
-                  address:
-                    country: DE
-                  subscriptions:
-                    - items:
-                        - price_id: 019c0000-0000-7000-8000-000000000002
-                          quantity: "1"
-              trial:
-                summary: Price a machine bought with a free trial grant of the account.
-                value:
-                  type: new
-                  billing_account_id: 1
-                  subscriptions:
-                    - items:
-                        - product_id: compute
-                          plan_id: 019c0000-0000-7000-8000-000000000004
-                          interval: month
-                          interval_count: 1
-                          quantity: "1"
-                  trial_grant_id: 019c0000-0000-7000-8000-000000000006
-              change:
-                summary: Price changing a subscription item to another plan at once, keeping its billing terms.
-                value:
-                  type: modify
-                  billing_account_id: 1
-                  change_effective: immediate
-                  subscriptions:
-                    - subscription_id: 019c0000-0000-7000-8000-000000000003
-                      items:
-                        - subscription_item_id: 019c0000-0000-7000-8000-000000000005
-                          plan_id: 019c0000-0000-7000-8000-000000000004
-                          quantity: "1"
-              renewal:
-                summary: Price renewing two subscriptions together for one more month.
-                value:
-                  type: renew
-                  billing_account_id: 1
-                  interval: month
-                  interval_count: 1
-                  subscriptions:
-                    - subscription_id: 019c0000-0000-7000-8000-000000000003
-                    - subscription_id: 019c0000-0000-7000-8000-000000000007
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CheckoutSession"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/checkout-sessions/{checkoutSessionId}:
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/CheckoutSessionId
@@ -312,36 +205,25 @@ components:
       description: |-
         A purchase, a change of subscriptions or their renewal, waiting for checkout to be completed, and what
         completing it invoices. Completing it applies the choices saved on it and creates the order with its invoice
-        issued; the order carries the session's ID. A preview returns the same object without saving it.
+        issued; the order carries the session's ID.
 
         Amounts are what completing an open session would invoice at the time it is read, and for a complete session
         those of its order's invoice. An expired session has no amounts; they are null.
       type: object
       properties:
         id:
-          description: Null in a preview.
-          type:
-            - string
-            - "null"
+          type: string
           format: uuid
         product_id:
           $ref: ./products.yaml#/components/schemas/ProductId
           description: The service the purchase is for.
         billing_account_id:
-          description: Null in a preview without an account.
-          type:
-            - integer
-            - "null"
+          type: integer
           format: int64
         account:
-          description: Null in a preview without an account.
-          oneOf:
-            - $ref: ./accounts.yaml#/components/schemas/AccountIdentity
-            - type: "null"
+          $ref: ./accounts.yaml#/components/schemas/AccountIdentity
         project_id:
-          description:
-            The project the purchase is for. Null for an account-level purchase, such as a membership, and in
-            a preview.
+          description: The project the purchase is for. Null for an account-level purchase, such as a membership.
           type:
             - string
             - "null"
@@ -370,9 +252,7 @@ components:
             - immediate
             - period_end
         status:
-          description: "`open` in a preview."
-          allOf:
-            - $ref: "#/components/schemas/CheckoutSessionStatus"
+          $ref: "#/components/schemas/CheckoutSessionStatus"
         revision:
           description: Incremented on every persisted session change and used for optimistic concurrency.
           type: integer
@@ -422,9 +302,8 @@ components:
             - type: "null"
         tax_status:
           description: |-
-            "`complete`: tax is calculated for the billing account's invoice contact, or for `address` in a preview
-            without an account. `requires_location_inputs`: a preview without an account or `address`, which leaves out
-            tax that would be added; tax already contained in a price is included."
+            "`complete`: tax is calculated for the billing account's invoice contact. `requires_location_inputs`:
+            leaves out tax that would be added; tax already contained in a price is included."
           type: string
           enum:
             - complete
@@ -438,30 +317,23 @@ components:
             - "null"
           format: date-time
         funds:
-          description: Account funds for completing an open session; null for other sessions and without an account.
+          description: Account funds for completing an open session; null for other sessions.
           oneOf:
             - $ref: ../type/v1/funds.yaml#/components/schemas/Funds
             - type: "null"
         trial_grants:
           description: |-
             The free trial grants of the account that the session can use now, soonest to expire first. Empty for a
-            session that is not open, without an account, and for changes and renewals.
+            session that is not open, and for changes and renewals.
           type: array
           items:
             $ref: ./trial-grants.yaml#/components/schemas/TrialGrant
         expires_at:
-          description:
-            When an open session expires; null in a preview. The order a complete session created has its own
-            payment deadline.
-          type:
-            - string
-            - "null"
+          description: When an open session expires. The order a complete session created has its own payment deadline.
+          type: string
           format: date-time
         created_at:
-          description: Null in a preview.
-          type:
-            - string
-            - "null"
+          type: string
           format: date-time
         completed_at:
           type:
@@ -693,7 +565,7 @@ components:
           minimum: 1
         eligibility:
           description: |-
-            "`confirmed`: every condition of the discount holds for the billing account. `unverified`: a preview
+            "`confirmed`: every condition of the discount holds for the billing account. `unverified`: a visitor quote
             without an account, where conditions that depend on the account, such as a first purchase or a per-account
             limit, are checked only when a session is completed."
           type: string
@@ -962,210 +834,6 @@ components:
           format: uuid
       required:
         - subscription_id
-      additionalProperties: false
-    CheckoutSessionPreviewRequest:
-      description: |-
-        The session to preview, as it would be created. Give exactly one of `billing_account_id` and `currency`;
-        changes, renewals, items added to an existing subscription and trial grants need the account. A request that
-        does not fit `type` fails with `BILLING_PURCHASE_INVALID` and the field.
-      type: object
-      properties:
-        type:
-          description: "`new` previews a purchase, `modify` a change of subscription items, `renew` a renewal."
-          type: string
-          enum:
-            - new
-            - renew
-            - modify
-        billing_account_id:
-          description:
-            The billing account to price for; it must be yours or currently pay for a project you are a
-            member of, and an access token is required. Subscriptions changed or renewed must currently be paid by it.
-          type: integer
-          format: int64
-          minimum: 1
-        currency:
-          description: For `new` only. The ISO 4217 currency to price in without an account.
-          type: string
-          minLength: 3
-          maxLength: 3
-        address:
-          description: |-
-            Only with `currency`. Where the customer is, to include the tax that would be added there for a customer
-            who is not tax exempt; `tax_status` is then `complete`. Refused with `billing_account_id`, whose invoice
-            contact decides tax.
-          allOf:
-            - $ref: "#/components/schemas/CustomerAddress"
-        change_effective:
-          description: |-
-            For `modify` only; defaults to `immediate`. `immediate` prices the rest of the paid period from
-            `proration_date`, charging an upgrade the difference and showing what a downgrade refunds. `period_end`
-            prices the first period at the new terms, which replaces the renewal when the paid period ends.
-          type: string
-          enum:
-            - immediate
-            - period_end
-        subscriptions:
-          description: At most 100 items in all for `new` and `modify`, and each subscription at most once for `renew`.
-          type: array
-          minItems: 1
-          maxItems: 100
-          items:
-            $ref: "#/components/schemas/CheckoutSessionPreviewSubscription"
-        periods:
-          description: For `renew` only, as in creating a renewal Checkout Session.
-          type: integer
-          default: 1
-          minimum: 1
-        interval_count:
-          description: For `renew` only, as in creating a renewal Checkout Session.
-          type: integer
-          minimum: 1
-        interval:
-          description: For `renew` only, as in creating a renewal Checkout Session.
-          type: string
-          enum:
-            - day
-            - month
-            - year
-        early_cancellation_policy:
-          description: For `renew` only, as in creating a renewal Checkout Session.
-          allOf:
-            - $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
-        promotion_code:
-          description: For `new` and `modify`. Evaluated without being applied.
-          type: string
-          minLength: 1
-          maxLength: 64
-        trial_grant_id:
-          description:
-            For `new` with `billing_account_id`. A free trial grant of the account to preview the purchase
-            with.
-          type: string
-          format: uuid
-      required:
-        - type
-        - subscriptions
-      additionalProperties: false
-    CheckoutSessionPreviewSubscription:
-      description: |-
-        One subscription of the previewed session. For `new`, give its items, with `subscription_id` to add them to
-        that existing subscription and otherwise optionally `subscription_data`; for `modify`, the subscription and the
-        items changed; for `renew`, only the subscription.
-      type: object
-      properties:
-        subscription_id:
-          type: string
-          format: uuid
-        items:
-          type: array
-          minItems: 1
-          maxItems: 100
-          items:
-            $ref: "#/components/schemas/CheckoutSessionItemInput"
-        subscription_data:
-          $ref: "#/components/schemas/SubscriptionDataInput"
-      additionalProperties: false
-    SubscriptionDataInput:
-      description: Settings of a subscription a previewed purchase opens, as the owning service would give them.
-      type: object
-      properties:
-        trial_period_days:
-          description: Give this or `trial_end`, not both.
-          type: integer
-          minimum: 1
-          maximum: 730
-        trial_end:
-          type: string
-          format: date-time
-        trial_settings:
-          $ref: ./subscriptions.yaml#/components/schemas/TrialSettings
-      additionalProperties: false
-    CheckoutSessionItemInput:
-      description: |-
-        Identify a price, or select one for a plan; give each resource's ID or lookup key, never both, and
-        product_id with lookup keys. A change names its `subscription_item_id`; without a price or billing terms the
-        plan's price with the item's price type, usage type, interval, interval count and early cancellation policy is
-        selected, and omitted dimensions keep the item's. A metered item includes only any setup charge; its usage is
-        estimated with `estimate-usage`.
-      type: object
-      properties:
-        subscription_item_id:
-          description: For `modify` only. The subscription item changed.
-          type: string
-          format: uuid
-        price_lookup_key:
-          type: string
-          minLength: 1
-          maxLength: 128
-        plan_lookup_key:
-          type: string
-          minLength: 1
-          maxLength: 128
-        price_id:
-          type: string
-          format: uuid
-        product_id:
-          $ref: ./products.yaml#/components/schemas/ProductId
-        plan_id:
-          type: string
-          format: uuid
-        price_type:
-          description: Narrows the selection when a plan offers more than one price type.
-          allOf:
-            - $ref: ./prices.yaml#/components/schemas/PriceType
-        usage_type:
-          description: Narrows the selection when a plan offers more than one usage type.
-          allOf:
-            - $ref: ./prices.yaml#/components/schemas/UsageType
-        interval:
-          type: string
-          enum:
-            - none
-            - day
-            - month
-            - year
-        interval_count:
-          type: integer
-          minimum: 1
-        early_cancellation_policy:
-          description:
-            Selects among licensed prices with otherwise identical billing terms. Ambiguous terms are refused
-            instead of choosing a price arbitrarily.
-          allOf:
-            - $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
-        quantity:
-          description: The quantity bought, or after a change.
-          type: string
-          pattern: ^(?:(?:[1-9][0-9]{0,27}|0(?:[1-9][0-9]{0,26}|0(?:[1-9][0-9]{0,25}|0(?:[1-9][0-9]{0,24}|0(?:[1-9][0-9]{0,23}|0(?:[1-9][0-9]{0,22}|0(?:[1-9][0-9]{0,21}|0(?:[1-9][0-9]{0,20}|0(?:[1-9][0-9]{0,19}|0(?:[1-9][0-9]{0,18}|0(?:[1-9][0-9]{0,17}|0(?:[1-9][0-9]{0,16}|0(?:[1-9][0-9]{0,15}|0(?:[1-9][0-9]{0,14}|0(?:[1-9][0-9]{0,13}|0(?:[1-9][0-9]{0,12}|0(?:[1-9][0-9]{0,11}|0(?:[1-9][0-9]{0,10}|0(?:[1-9][0-9]{0,9}|0(?:[1-9][0-9]{0,8}|0(?:[1-9][0-9]{0,7}|0(?:[1-9][0-9]{0,6}|0(?:[1-9][0-9]{0,5}|0(?:[1-9][0-9]{0,4}|0(?:[1-9][0-9]{0,3}|0(?:[1-9][0-9]{0,2}|0(?:[1-9][0-9]{0,1}|0[1-9])))))))))))))))))))))))))))([.][0-9]{1,10})?|0{1,28}[.](?:[1-9][0-9]{0,9}|0(?:[1-9][0-9]{0,8}|0(?:[1-9][0-9]{0,7}|0(?:[1-9][0-9]{0,6}|0(?:[1-9][0-9]{0,5}|0(?:[1-9][0-9]{0,4}|0(?:[1-9][0-9]{0,3}|0(?:[1-9][0-9]{0,2}|0(?:[1-9][0-9]{0,1}|0[1-9]))))))))))$
-        dimensions:
-          description:
-            The dimension values of what is bought, such as region and instance type, or after a change,
-            given in full. Required whenever the price uses a rate card; prices with their own amounts ignore them.
-            Every key the meter declares must be given. A combination no rate covers is refused with
-            `BILLING_PRICE_UNAVAILABLE` rather than priced at zero. Prices are set per currency, and a currency may not
-            offer some combinations at all, for example in a region it does not sell to.
-          type: object
-          additionalProperties:
-            type: string
-      required:
-        - quantity
-      additionalProperties: false
-    CustomerAddress:
-      description: Where a customer is, for the tax that would be added there.
-      type: object
-      properties:
-        country:
-          description: ISO 3166-1 alpha-2, two uppercase letters.
-          type: string
-          pattern: ^[A-Z]{2}$
-        state:
-          description: The state or province, as the tax rates name it.
-          type: string
-          minLength: 1
-          maxLength: 128
-      required:
-        - country
       additionalProperties: false
     CheckoutSessionUpdate:
       description: Give at least one choice. Saving a choice equal to the current one changes nothing.

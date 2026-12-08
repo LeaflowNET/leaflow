@@ -41,7 +41,7 @@ info:
 
     ## Project slugs
 
-    Every project carries a `slug`, the label naming it in its address. Until a custom slug is chosen the slug is the project's `id`, and the address under the `id` keeps working after a custom slug is chosen. `GET /account/v1/projects/by-slug/{slug}` finds the project named by either label.
+    Every project carries a `slug`, the label naming it in its address. Until a custom slug is chosen the slug is the project's `id`, and the address under the `id` keeps working after a custom slug is chosen. `GET /account/v1/projects:lookup?slug={slug}` finds the project named by either label.
 
     Looking up slugs and claiming custom slugs are rate limited per account. A request over the limit fails with 429, and `metadata.retry_after_seconds` on the error states how many seconds to wait before retrying.
 servers:
@@ -498,29 +498,25 @@ paths:
                 $ref: "#/components/schemas/LengthAwarePageInvitationResource"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /account/v1/invitations/by-token:
-    get:
-      summary: Preview an invitation by its token
+  /account/v1/invitations:lookup:
+    query:
+      summary: Look up an invitation by its token
       description: |-
-        No token required: whoever follows the link in an invitation email has usually not signed in, and may hold no account at all.
+        No access token required: whoever follows the link in an invitation email has usually not signed in, and may hold no account at all. The invitation token is passed in the JSON request body so it is never recorded in URL logs.
 
         The recipient address is masked (`t***@example.com`).
 
         A token that does not exist, one already redeemed, one revoked and one expired all answer the same 404.
-      operationId: preview-invitation-by-token
+      operationId: lookup-invitation
       tags:
         - Invitation
       security: []
-      parameters:
-        - name: token
-          in: query
-          required: true
-          description: The token carried by the invitation link
-          explode: false
-          schema:
-            type: string
-            minLength: 1
-            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LookupInvitationRequestBody"
       responses:
         "200":
           description: OK
@@ -576,42 +572,6 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
   /account/v1/projects:
-    get:
-      summary: List the projects the caller belongs to
-      description:
-        Superseded by `QUERY /account/v1/projects`, which filters by status and pages by page number.
-        Projects whose deletion has finished are excluded unless `include_deleted` is true; projects being deleted are
-        included.
-      operationId: list-projects
-      deprecated: true
-      tags:
-        - Project
-      parameters:
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Offset
-        - name: keyword
-          in: query
-          description: Matches against name, slug or description, and against the id when it is a complete project id
-          explode: false
-          schema:
-            description: Matches against name, slug or description, and against the id when it is a complete project id
-            type: string
-            maxLength: 128
-        - name: include_deleted
-          in: query
-          required: false
-          schema:
-            type: boolean
-            default: false
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LengthAwarePageProjectAccessResource"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
     query:
       summary: Search the projects the caller belongs to
       description: |-
@@ -663,9 +623,9 @@ paths:
                 $ref: "#/components/schemas/ProjectAccessResource"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /account/v1/projects/by-slug/{slug}:
+  /account/v1/projects:lookup:
     get:
-      summary: Get a project by its slug
+      summary: Look up a project by its slug
       description: |-
         Returns a project the caller belongs to, found by an address label: a custom slug is compared exactly, and a label in the form of a project id finds the project with that id, whether or not it has since chosen a custom slug.
 
@@ -675,13 +635,14 @@ paths:
         - 404 `PROJECT_NOT_FOUND` when no project holds the slug;
         - 403 `PROJECT_MEMBERSHIP_REQUIRED` when the caller is not a member of the project;
         - 429 `PROJECT_SLUG_LOOKUP_RATE_LIMITED` when the account has looked up slugs too often. This operation shares its limit with `GET /account/v1/project-slugs/{slug}/availability`.
-      operationId: get-project-by-slug
+      operationId: lookup-project
       tags:
         - Project
       parameters:
         - name: slug
-          in: path
+          in: query
           required: true
+          description: Custom project slug or project ID label.
           schema:
             type: string
             minLength: 1
@@ -731,7 +692,7 @@ paths:
         Fails with:
 
         - 400 `PROJECT_SLUG_INVALID` when the value does not follow the format of a custom slug;
-        - 429 `PROJECT_SLUG_LOOKUP_RATE_LIMITED` when the account has looked up slugs too often. This operation shares its limit with `GET /account/v1/projects/by-slug/{slug}`.
+        - 429 `PROJECT_SLUG_LOOKUP_RATE_LIMITED` when the account has looked up slugs too often. This operation shares its limit with `GET /account/v1/projects:lookup`.
       operationId: get-project-slug-availability
       tags:
         - Project
@@ -1371,6 +1332,17 @@ components:
         - limit
         - offset
       additionalProperties: false
+    LookupInvitationRequestBody:
+      type: object
+      properties:
+        token:
+          description: The token carried by the invitation link
+          type: string
+          minLength: 1
+          maxLength: 128
+      required:
+        - token
+      additionalProperties: false
     AcceptInvitationByTokenRequestBody:
       type: object
       properties:
@@ -1548,32 +1520,6 @@ components:
       required:
         - project
         - grant
-      additionalProperties: false
-    LengthAwarePageProjectAccessResource:
-      type: object
-      properties:
-        items:
-          description: The items in this page
-          type: array
-          items:
-            $ref: "#/components/schemas/ProjectAccessResource"
-        limit:
-          description: Maximum number of items in this page, echoing the request
-          type: integer
-          format: int64
-        offset:
-          description: Number of items skipped, echoing the request
-          type: integer
-          format: int64
-        total:
-          description: Total number of matches, not only this page
-          type: integer
-          format: int64
-      required:
-        - items
-        - total
-        - limit
-        - offset
       additionalProperties: false
     CreateProjectRequestBody:
       type: object

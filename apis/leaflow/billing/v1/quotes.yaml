@@ -1,0 +1,746 @@
+paths:
+  /api/v1/quotes:
+    query:
+      summary: Query checkout quotes
+      description: |-
+        Calculates one or more stateless quotes in a single consistent snapshot for proposed purchases, changes of
+        your subscriptions or their renewal, including immediate checkout amounts, renewal amounts, account funding
+        and metered admission thresholds. Nothing is saved, ordered, reserved or redeemed.
+
+        Provide either `billing_account_id` or `currency`. With `billing_account_id` the quotes are for that billing
+        account: its currency, account discounts, tax, funds, allowance-waived metered admission and free trial grants
+        apply, changes and renewals use the account currently paying for each subscription, and an access token is
+        required. The account must be yours or currently pay for a project you are a member of. Without it, purchases
+        are priced in `currency` for anyone, signed in or not: no account discount, funds, metered admission threshold
+        or trial grant apply, and tax that would be added is included only for `address`.
+
+        Each entry in `quotes` is evaluated independently at the same instant, and returned in `items` in request
+        order. Per-quote business errors (such as an invalid promotion code, inapplicable trial grant or unavailable
+        price) are returned on that entry's `error` field without failing valid sibling quotes. Promotion code
+        conditions that depend on the account, such as a first purchase, are checked only with an account and
+        otherwise reported as `unverified`. Future usage of metered prices is estimated with `estimate-usage`.
+      operationId: query-quotes
+      security:
+        - {}
+        - accessTokenAuth: []
+      tags:
+        - quotes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuoteBatchRequest"
+            examples:
+              promotion_code:
+                summary: Price a proposed purchase and check a promotion code in one request.
+                value:
+                  billing_account_id: 1
+                  quotes:
+                    - type: new
+                      subscriptions:
+                        - items:
+                            - price_id: 019c0000-0000-7000-8000-000000000002
+                              quantity: "1"
+                      promotion_code: WELCOME
+              without_account:
+                summary: Price proposed purchases for a visitor who is not signed in.
+                value:
+                  currency: USD
+                  quotes:
+                    - type: new
+                      subscriptions:
+                        - items:
+                            - price_id: 019c0000-0000-7000-8000-000000000002
+                              quantity: "1"
+              with_address:
+                summary: Price a proposed purchase for a visitor who is not signed in, with the tax added where they are.
+                value:
+                  currency: EUR
+                  address:
+                    country: DE
+                  quotes:
+                    - type: new
+                      subscriptions:
+                        - items:
+                            - price_id: 019c0000-0000-7000-8000-000000000002
+                              quantity: "1"
+              trial_and_baseline:
+                summary: Compare baseline pricing and a free trial grant in a single batch.
+                value:
+                  billing_account_id: 1
+                  quotes:
+                    - type: new
+                      subscriptions:
+                        - items:
+                            - product_id: compute
+                              plan_id: 019c0000-0000-7000-8000-000000000004
+                              interval: month
+                              interval_count: 1
+                              quantity: "1"
+                    - type: new
+                      subscriptions:
+                        - items:
+                            - product_id: compute
+                              plan_id: 019c0000-0000-7000-8000-000000000004
+                              interval: month
+                              interval_count: 1
+                              quantity: "1"
+                      trial_grant_id: 019c0000-0000-7000-8000-000000000006
+              change:
+                summary: Price changing a subscription item to another plan at once, keeping its billing terms.
+                value:
+                  billing_account_id: 1
+                  quotes:
+                    - type: modify
+                      change_effective: immediate
+                      subscriptions:
+                        - subscription_id: 019c0000-0000-7000-8000-000000000003
+                          items:
+                            - subscription_item_id: 019c0000-0000-7000-8000-000000000005
+                              plan_id: 019c0000-0000-7000-8000-000000000004
+                              quantity: "1"
+              renewal:
+                summary: Price renewing two subscriptions together for one more month.
+                value:
+                  billing_account_id: 1
+                  quotes:
+                    - type: renew
+                      interval: month
+                      interval_count: 1
+                      subscriptions:
+                        - subscription_id: 019c0000-0000-7000-8000-000000000003
+                        - subscription_id: 019c0000-0000-7000-8000-000000000007
+      responses:
+        "200":
+          description: Quote outcomes per entry in `quotes`, in request order, including per-entry errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuoteBatch"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    QuoteBatchRequest:
+      description: |-
+        One or more quotes evaluated in a single consistent snapshot. Give exactly one of `billing_account_id` and
+        `currency`; changes, renewals, items added to an existing subscription and trial grants need the account. At
+        most 20 quotes and at most 200 total items across the batch.
+      type: object
+      properties:
+        billing_account_id:
+          description:
+            The billing account to price for; it must be yours or currently pay for a project you are a member of,
+            and an access token is required. Subscriptions changed or renewed must currently be paid by it.
+          type: integer
+          format: int64
+          minimum: 1
+        currency:
+          description: For `new` quotes only. The ISO 4217 currency to price in without an account.
+          type: string
+          minLength: 3
+          maxLength: 3
+        address:
+          description: |-
+            Only with `currency`. Where the customer is, to include the tax that would be added there for a customer
+            who is not tax exempt; `tax_status` is then `complete`. Refused with `billing_account_id`, whose invoice
+            contact decides tax.
+          allOf:
+            - $ref: "#/components/schemas/CustomerAddress"
+        quotes:
+          description: Quotes to evaluate independently in the same snapshot.
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/QuoteInput"
+      required:
+        - quotes
+      additionalProperties: false
+    QuoteInput:
+      description: |-
+        One proposed purchase, subscription change or renewal to quote. A quote that does not fit `type` fails that
+        entry with `BILLING_PURCHASE_INVALID` and the field.
+      type: object
+      properties:
+        type:
+          description: "`new` quotes a purchase, `modify` a change of subscription items, `renew` a renewal."
+          type: string
+          enum:
+            - new
+            - renew
+            - modify
+        change_effective:
+          description: |-
+            For `modify` only; defaults to `immediate`. `immediate` prices the rest of the paid period from
+            `proration_date`, charging an upgrade the difference and showing what a downgrade refunds. `period_end`
+            prices the first period at the new terms, which replaces the renewal when the paid period ends.
+          type: string
+          enum:
+            - immediate
+            - period_end
+        subscriptions:
+          description: At most 100 items in all for `new` and `modify`, and each subscription at most once for `renew`.
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/QuoteSubscriptionInput"
+        periods:
+          description: For `renew` only, as in creating a renewal Checkout Session.
+          type: integer
+          default: 1
+          minimum: 1
+        interval_count:
+          description: For `renew` only, as in creating a renewal Checkout Session.
+          type: integer
+          minimum: 1
+        interval:
+          description: For `renew` only, as in creating a renewal Checkout Session.
+          type: string
+          enum:
+            - day
+            - month
+            - year
+        early_cancellation_policy:
+          description: For `renew` only, as in creating a renewal Checkout Session.
+          allOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
+        promotion_code:
+          description: For `new` and `modify`. Evaluated without being applied.
+          type: string
+          minLength: 1
+          maxLength: 64
+        trial_grant_id:
+          description: For `new` with `billing_account_id`. A free trial grant of the account to quote the purchase with.
+          type: string
+          format: uuid
+      required:
+        - type
+        - subscriptions
+      additionalProperties: false
+    QuoteSubscriptionInput:
+      description: |-
+        One subscription of a quoted purchase, change or renewal. For `new`, give its items, with `subscription_id` to
+        add them to that existing subscription and otherwise optionally `subscription_data`; for `modify`, the
+        subscription and the items changed; for `renew`, only the subscription.
+      type: object
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/QuoteItemInput"
+        subscription_data:
+          $ref: "#/components/schemas/SubscriptionDataInput"
+      additionalProperties: false
+    SubscriptionDataInput:
+      description: Settings of a subscription a quoted purchase opens, as the owning service would give them.
+      type: object
+      properties:
+        trial_period_days:
+          description: Give this or `trial_end`, not both.
+          type: integer
+          minimum: 1
+          maximum: 730
+        trial_end:
+          type: string
+          format: date-time
+        trial_settings:
+          $ref: ./subscriptions.yaml#/components/schemas/TrialSettings
+      additionalProperties: false
+    QuoteItemInput:
+      description: |-
+        Identify a price, or select one for a plan; give each resource's ID or lookup key, never both, and
+        product_id with lookup keys. A change names its `subscription_item_id`; without a price or billing terms the
+        plan's price with the item's price type, usage type, interval, interval count and early cancellation policy is
+        selected, and omitted dimensions keep the item's. A metered item includes only any setup charge in immediate
+        checkout amounts and reports its effective admission threshold in `minimum_funds`; its future usage is
+        estimated with `estimate-usage`.
+      type: object
+      properties:
+        subscription_item_id:
+          description: For `modify` only. The subscription item changed.
+          type: string
+          format: uuid
+        price_lookup_key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        plan_lookup_key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        price_id:
+          type: string
+          format: uuid
+        product_id:
+          $ref: ./products.yaml#/components/schemas/ProductId
+        plan_id:
+          type: string
+          format: uuid
+        price_type:
+          description: Narrows the selection when a plan offers more than one price type.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/PriceType
+        usage_type:
+          description: Narrows the selection when a plan offers more than one usage type.
+          allOf:
+            - $ref: ./prices.yaml#/components/schemas/UsageType
+        interval:
+          type: string
+          enum:
+            - none
+            - day
+            - month
+            - year
+        interval_count:
+          type: integer
+          minimum: 1
+        early_cancellation_policy:
+          description:
+            Selects among licensed prices with otherwise identical billing terms. Ambiguous terms are refused instead
+            of choosing a price arbitrarily.
+          allOf:
+            - $ref: ../type/v1/cancellation.yaml#/components/schemas/EarlyCancellationPolicy
+        quantity:
+          description: The quantity bought, or after a change.
+          type: string
+          pattern: ^(?:(?:[1-9][0-9]{0,27}|0(?:[1-9][0-9]{0,26}|0(?:[1-9][0-9]{0,25}|0(?:[1-9][0-9]{0,24}|0(?:[1-9][0-9]{0,23}|0(?:[1-9][0-9]{0,22}|0(?:[1-9][0-9]{0,21}|0(?:[1-9][0-9]{0,20}|0(?:[1-9][0-9]{0,19}|0(?:[1-9][0-9]{0,18}|0(?:[1-9][0-9]{0,17}|0(?:[1-9][0-9]{0,16}|0(?:[1-9][0-9]{0,15}|0(?:[1-9][0-9]{0,14}|0(?:[1-9][0-9]{0,13}|0(?:[1-9][0-9]{0,12}|0(?:[1-9][0-9]{0,11}|0(?:[1-9][0-9]{0,10}|0(?:[1-9][0-9]{0,9}|0(?:[1-9][0-9]{0,8}|0(?:[1-9][0-9]{0,7}|0(?:[1-9][0-9]{0,6}|0(?:[1-9][0-9]{0,5}|0(?:[1-9][0-9]{0,4}|0(?:[1-9][0-9]{0,3}|0(?:[1-9][0-9]{0,2}|0(?:[1-9][0-9]{0,1}|0[1-9])))))))))))))))))))))))))))([.][0-9]{1,10})?|0{1,28}[.](?:[1-9][0-9]{0,9}|0(?:[1-9][0-9]{0,8}|0(?:[1-9][0-9]{0,7}|0(?:[1-9][0-9]{0,6}|0(?:[1-9][0-9]{0,5}|0(?:[1-9][0-9]{0,4}|0(?:[1-9][0-9]{0,3}|0(?:[1-9][0-9]{0,2}|0(?:[1-9][0-9]{0,1}|0[1-9]))))))))))$
+        dimensions:
+          description:
+            The dimension values of what is bought, such as region and instance type, or after a change, given in full.
+            Required whenever the price uses a rate card; prices with their own amounts ignore them. Every key the
+            meter declares must be given. A combination no rate covers is refused with `BILLING_PRICE_UNAVAILABLE` rather
+            than priced at zero. Prices are set per currency, and a currency may not offer some combinations at all,
+            for example in a region it does not sell to.
+          type: object
+          additionalProperties:
+            type: string
+      required:
+        - quantity
+      additionalProperties: false
+    CustomerAddress:
+      description: Where a customer is, for the tax that would be added there.
+      type: object
+      properties:
+        country:
+          description: ISO 3166-1 alpha-2, two uppercase letters.
+          type: string
+          pattern: ^[A-Z]{2}$
+        state:
+          description: The state or province, as the tax rates name it.
+          type: string
+          minLength: 1
+          maxLength: 128
+      required:
+        - country
+      additionalProperties: false
+    QuoteBatch:
+      description: Shared pricing context and one quote outcome per entry in `quotes`, in request order.
+      type: object
+      properties:
+        billing_account_id:
+          description: Null for a visitor quote without an account.
+          type:
+            - integer
+            - "null"
+          format: int64
+        account:
+          description: Null for a visitor quote without an account.
+          oneOf:
+            - $ref: ./accounts.yaml#/components/schemas/AccountIdentity
+            - type: "null"
+        currency:
+          type: string
+        tax_status:
+          description: |-
+            "`complete`: tax is calculated for the billing account's invoice contact, or for `address` in a visitor
+            quote without an account. `requires_location_inputs`: a visitor quote without an account or `address`,
+            which leaves out tax that would be added; tax already contained in a price is included."
+          type: string
+          enum:
+            - complete
+            - requires_location_inputs
+        items:
+          description: One entry per request in `quotes`, in request order, including per-entry errors.
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteBatchEntry"
+      required:
+        - billing_account_id
+        - account
+        - currency
+        - tax_status
+        - items
+      additionalProperties: false
+    QuoteBatchEntry:
+      description: Outcome for the corresponding entry in `quotes`, in request order. Exactly one of `quote` or `error` is present.
+      type: object
+      properties:
+        index:
+          description: Zero-based index into `quotes`.
+          type: integer
+          minimum: 0
+        quote:
+          $ref: "#/components/schemas/Quote"
+        error:
+          $ref: ../../type/v1/error.yaml#/components/schemas/Error
+      required:
+        - index
+      additionalProperties: false
+    Quote:
+      description:
+        Stateless quote of what completing a purchase, subscription change or renewal now would invoice, together with
+        account funding and metered admission requirements. Nothing is saved, ordered, reserved or redeemed.
+      type: object
+      properties:
+        product_id:
+          $ref: ./products.yaml#/components/schemas/ProductId
+          description: The service the quote is for.
+        type:
+          description:
+            "`new` buys, `renew` extends subscriptions, `modify` changes subscription items' configuration or billing
+            terms."
+          type: string
+          enum:
+            - new
+            - renew
+            - modify
+        change_effective:
+          description: When a change takes effect; `none` for anything that is not a change.
+          type: string
+          enum:
+            - none
+            - immediate
+            - period_end
+        currency:
+          type: string
+        promotion_code:
+          description: The promotion code evaluated for this quote; null without one.
+          type:
+            - string
+            - "null"
+        discount:
+          description: The discount the quote gets, from its promotion code or otherwise the best applicable account discount. Null when there is none.
+          oneOf:
+            - $ref: ./checkout-sessions.yaml#/components/schemas/CheckoutSessionDiscount
+            - type: "null"
+        subtotal:
+          description: Sum before discounts, excluding tax already included in the item amounts.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        discount_amount:
+          description: Total item discounts.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_amount:
+          description: Total tax on the discounted amounts.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        total:
+          description: subtotal minus discount_amount plus tax_amount, before credit grants and balance.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_status:
+          description: |-
+            "`complete`: tax is calculated for the billing account's invoice contact, or for `address` in a visitor
+            quote without an account. `requires_location_inputs`: a visitor quote without an account or `address`,
+            which leaves out tax that would be added; tax already contained in a price is included."
+          type: string
+          enum:
+            - complete
+            - requires_location_inputs
+        proration_date:
+          description:
+            Immediate changes and items added to an existing subscription only; null otherwise. The instant they are
+            priced from.
+          type:
+            - string
+            - "null"
+          format: date-time
+        funds:
+          description: Account funding and metered admission evaluation; null without an account.
+          oneOf:
+            - $ref: ../type/v1/funds.yaml#/components/schemas/Funds
+            - type: "null"
+        trial_grants:
+          description:
+            The free trial grants of the account that this quote can use now, soonest to expire first. Empty without an
+            account, and for changes and renewals.
+          type: array
+          items:
+            $ref: ./trial-grants.yaml#/components/schemas/TrialGrant
+        subscriptions:
+          description: The subscriptions quoted, in order, each with its items.
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteSubscription"
+      required:
+        - product_id
+        - type
+        - change_effective
+        - currency
+        - promotion_code
+        - discount
+        - subtotal
+        - discount_amount
+        - tax_amount
+        - total
+        - tax_status
+        - proration_date
+        - funds
+        - trial_grants
+        - subscriptions
+      additionalProperties: false
+    QuoteSubscription:
+      description: One subscription of a quote and its items, with its share of the quote's amounts.
+      type: object
+      properties:
+        subscription_id:
+          description: The existing subscription renewed or changed, or that new items are added to. Null for a subscription the purchase opens.
+          type:
+            - string
+            - "null"
+          format: uuid
+        subscription_data:
+          description: The settings given to a subscription the purchase opens; null without any.
+          oneOf:
+            - $ref: ./checkout-sessions.yaml#/components/schemas/SubscriptionData
+            - type: "null"
+        trial_grant_id:
+          description: The free trial grant this subscription uses in the quote; null otherwise.
+          type:
+            - string
+            - "null"
+          format: uuid
+        trial:
+          description: The free trial the subscription opens with, from `subscription_data` or the trial grant. Null without one.
+          oneOf:
+            - $ref: ./checkout-sessions.yaml#/components/schemas/CheckoutSessionTrial
+            - type: "null"
+        interval:
+          description: The term every item of the subscription renews for, for renewals; `none` otherwise.
+          type: string
+          enum:
+            - none
+            - day
+            - month
+            - year
+        interval_count:
+          description: Renewals only; null otherwise.
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        periods:
+          description: Renewals only; null otherwise. How many consecutive terms are renewed.
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        amount:
+          description: The items' amounts before discounts, including any setup charge.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        discount_amount:
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_amount:
+          description: Tax on the discounted amount, including any tax already contained in it.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_included_amount:
+          description: The part of `tax_amount` already contained in `amount` minus `discount_amount`.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        total:
+          description: amount minus discount_amount plus tax_amount minus tax_included_amount; this subscription's share of the quote's `total`.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        items:
+          description: The subscription's items, in order.
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteItem"
+      required:
+        - subscription_id
+        - subscription_data
+        - trial_grant_id
+        - trial
+        - interval
+        - interval_count
+        - periods
+        - amount
+        - discount_amount
+        - tax_amount
+        - tax_included_amount
+        - total
+        - items
+      additionalProperties: false
+    QuoteItem:
+      description: One quoted line item with its selected price, immediate checkout amounts, renewal amount and metered admission threshold.
+      type: object
+      properties:
+        position:
+          description: Counted across the quote's subscriptions in order, starting from zero.
+          type: integer
+          minimum: 0
+        subscription_item_id:
+          description: The subscription item changed or renewed. Null for an item the purchase adds.
+          type:
+            - string
+            - "null"
+          format: uuid
+        product_id:
+          $ref: ./products.yaml#/components/schemas/ProductId
+        plan_id:
+          type: string
+          format: uuid
+        plan_name:
+          type: string
+        price_id:
+          description: The price the item is charged under.
+          type: string
+          format: uuid
+        type:
+          $ref: ./prices.yaml#/components/schemas/PriceType
+        usage_type:
+          $ref: ./prices.yaml#/components/schemas/UsageType
+        interval:
+          description: The billing period of a recurring licensed price; `none` otherwise.
+          type: string
+          enum:
+            - none
+            - day
+            - month
+            - year
+        interval_count:
+          description: Periods per billing cycle of a recurring licensed price; null otherwise.
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        quantity:
+          type: string
+        unit_label:
+          description: The plan's unit label, which a licensed line's quantity counts, such as GiB or Mbps. Absent for a metered line and when the plan has none.
+          type: string
+        dimensions:
+          description: The dimension values of what is bought, such as region and instance type.
+          type: object
+          additionalProperties:
+            type: string
+        periods:
+          description: Renewals only; null otherwise. How many consecutive periods are renewed.
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        unit_amount:
+          description: Unit price before discounts. Null when no single unit price applies, such as tiered, metered or multiple-rate pricing.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        setup_amount:
+          description: The setup charge already included in `amount`; null when none applies.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        recurring_amount:
+          description: |-
+            Recurring licensed items only; null otherwise. What each later period renews at, before discounts and
+            tax, which differs from `amount` when the first period is priced differently, such as in a free trial. The
+            quote's `discount` says whether its discount continues on renewals.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        minimum_funds:
+          description: |-
+            New metered-only subscription lines with `billing_account_id` only; null otherwise. Effective minimum
+            available funds (balance plus applicable credits) required to open this metered line, after applying the
+            price's `minimum_funds` override (or currency `minimum_top_up`) and active allowance waivers (`0` when
+            waived).
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        amount:
+          description: Amount before discounts, including any setup charge. Zero for a metered line without a setup charge.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        discount_amount:
+          description: Total reduction on this item, including any continuing renewal discount.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        coupon:
+          description: |-
+            The coupon behind `discount_amount`, so the discount can be named: the one this quote applies, or on a
+            renewal the one continuing from the purchase that first used it. Null when the item has no coupon discount.
+          oneOf:
+            - $ref: ./openapi.yaml#/components/schemas/ObjectIdentity
+            - type: "null"
+        tax_amount:
+          description: Tax on the discounted amount, including any tax already contained in that amount.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        tax_included_amount:
+          description: The part of `tax_amount` already contained in `amount` minus `discount_amount`.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        total:
+          description: amount minus discount_amount plus tax_amount minus tax_included_amount.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        remaining_amount:
+          description: |-
+            Immediate changes only; null otherwise. Before tax, the new terms for the time from `proration_date` to
+            the end of the paid period. An upgrade invoices `remaining_amount` minus `unused_amount`.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        unused_amount:
+          description: |-
+            Immediate changes only; null otherwise. Before tax, for an upgrade or an unchanged period price, the
+            amount paid for that time, up to the new terms' value for the same time; for a downgrade, the remaining
+            value of what was paid, under the refund terms of each paid period.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        downgrade_refund:
+          description: Immediate downgrades only, when `unused_amount` exceeds `remaining_amount`; null otherwise.
+          oneOf:
+            - $ref: ./checkout-sessions.yaml#/components/schemas/CheckoutSessionItemDowngradeRefund
+            - type: "null"
+      required:
+        - position
+        - subscription_item_id
+        - product_id
+        - plan_id
+        - plan_name
+        - price_id
+        - type
+        - usage_type
+        - interval
+        - interval_count
+        - quantity
+        - dimensions
+        - periods
+        - unit_amount
+        - setup_amount
+        - recurring_amount
+        - minimum_funds
+        - amount
+        - discount_amount
+        - coupon
+        - tax_amount
+        - tax_included_amount
+        - total
+        - remaining_amount
+        - unused_amount
+        - downgrade_refund
+      additionalProperties: false

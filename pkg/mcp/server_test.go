@@ -62,6 +62,7 @@ func TestInstructionsMentionGuidanceAndNeverEmitLeaflowScheme(t *testing.T) {
 		"call-operation",
 		"supports_fleet: true",
 		"fleet/run-machine-command",
+		"fleet/call-tool",
 		"secret_env",
 		"checkout_url",
 		"error_if_incomplete",
@@ -615,14 +616,16 @@ func TestAnnotateMarksQueryAsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	op, err := client.Operation("billing", "search-prices")
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, id := range []string{"search-prices", "query-quotes"} {
+		op, err := client.Operation("billing", id)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	annotations := annotate(op)
-	if !annotations.ReadOnlyHint {
-		t.Fatalf("billing/search-prices ReadOnlyHint = false, want true")
+		annotations := annotate(op)
+		if !annotations.ReadOnlyHint {
+			t.Fatalf("billing/%s ReadOnlyHint = false, want true", id)
+		}
 	}
 }
 

@@ -189,13 +189,25 @@ func TestFindCheckoutURL(t *testing.T) {
 			want: "https://console.leaflow.test/checkout?session=sess-bill",
 		},
 		{
-			name:      "billing preview checkout session has nil id and emits nothing",
+			name:      "billing query-quotes batch emits nothing",
 			service:   "billing",
-			operation: "preview-checkout-session",
+			operation: "query-quotes",
 			value: map[string]any{
-				"id":            nil,
-				"status":        "open",
-				"subscriptions": []any{},
+				"billing_account_id": 1,
+				"currency":           "USD",
+				"tax_status":         "complete",
+				"items": []any{
+					map[string]any{
+						"index": 0,
+						"quote": map[string]any{
+							"product_id":    "compute",
+							"type":          "new",
+							"currency":      "USD",
+							"total":         "12.50",
+							"subscriptions": []any{},
+						},
+					},
+				},
 			},
 			want: "",
 		},

@@ -3,7 +3,7 @@ package builtin
 import (
 	"errors"
 	"fmt"
-	"net/url"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -53,17 +53,25 @@ func newProjectListCommand(ext *extension.Context) *cobra.Command {
 }
 
 func listProjects(cmd *cobra.Command, ext *extension.Context) (any, error) {
+	return searchProjects(cmd, ext, map[string]any{})
+}
+
+func searchProjects(cmd *cobra.Command, ext *extension.Context, body map[string]any) (any, error) {
 	// This runs before a project exists, so it goes to the account face with an
 	// access token. spec.Operation carries that decision already.
-	op, err := accountOperation(ext, "list-projects")
+	op, err := accountOperation(ext, "search-projects")
 	if err != nil {
 		return nil, err
+	}
+
+	if body == nil {
+		body = map[string]any{}
 	}
 
 	result, _, err := ext.Client.Do(cmd.Context(), &transport.Request{
 		Operation: op,
 		Path:      op.Path,
-		Query:     url.Values{},
+		Body:      body,
 	})
 
 	return result, err
@@ -73,7 +81,7 @@ func newProjectUseCommand(ext *extension.Context) *cobra.Command {
 	return &cobra.Command{
 		Use:   "use <project>",
 		Short: "Select the project for later commands",
-		Long: `Select a project by id or by name.
+		Long: `Select a project by id, slug, or name.
 
 The cached scoped token is dropped at the same time. Keeping it would not
 fail — the next command would succeed against the previous project, which is
@@ -108,10 +116,17 @@ worse than any error.`,
 	}
 }
 
-// findProject accepts an id or a name. Names are matched by listing, which
-// costs one request but means people can use the word they actually know.
+// findProject accepts an id, slug, or name. Names are matched by searching,
+// which costs one request but means people can use the word they actually know.
 func findProject(cmd *cobra.Command, ext *extension.Context, wanted string) (id, name string, err error) {
-	listed, err := listProjects(cmd, ext)
+	body := map[string]any{
+		"page_size": 200,
+	}
+	if wanted != "" && utf8.RuneCountInString(wanted) <= 128 {
+		body["keyword"] = wanted
+	}
+
+	listed, err := searchProjects(cmd, ext, body)
 	if err != nil {
 		return "", "", err
 	}
@@ -130,8 +145,9 @@ func findProject(cmd *cobra.Command, ext *extension.Context, wanted string) (id,
 
 		gotID, _ := object["id"].(string)
 		gotName, _ := object["name"].(string)
+		gotSlug, _ := object["slug"].(string)
 
-		if gotID == wanted || gotName == wanted {
+		if gotID == wanted || gotName == wanted || (gotSlug != "" && gotSlug == wanted) {
 			return gotID, gotName, nil
 		}
 	}
@@ -147,6 +163,10 @@ func listProjectItems(listed any) []any {
 		}
 
 		return nil
+	}
+
+	if list, isList := object["items"].([]any); isList {
+		return list
 	}
 
 	for _, value := range object {
