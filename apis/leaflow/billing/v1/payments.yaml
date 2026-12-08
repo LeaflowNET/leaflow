@@ -369,22 +369,22 @@ paths:
                 $ref: "#/components/schemas/PaymentPreview"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/payments:
+  /api/v1/invoices:batchPay:
     post:
-      summary: Pay together
+      summary: Batch pay invoices
       description: |-
         Pays outstanding invoices, including those of the listed orders, from eligible credit grants and then balance,
-        without a payment gateway.
+        without a payment gateway. Open to the owner of the billing account.
 
         All invoices are paid or none: insufficient funds fail with `BILLING_INSUFFICIENT_FUNDS`, and a total other
-        than expected_amount fails with `BILLING_AMOUNT_CHANGED`, charging nothing. Paid invoices are not charged
+        than `expected_amount` fails with `BILLING_AMOUNT_CHANGED`, charging nothing. Paid invoices are not charged
         again. An earlier online payment for one of the invoices is canceled first; one the gateway is still
         processing is refused with `BILLING_PAYMENT_PENDING` and `metadata.transaction_id`. Also refused with
-        `BILLING_INVOICE_NOT_PAYABLE` for a void invoice; `BILLING_ORDER_FAILED`, `BILLING_ORDER_CANCELED` or `BILLING_ORDER_EXPIRED` for an order in that
-        state; and `BILLING_INVOICE_NOT_PAYABLE` with `metadata.reason` `subscription_canceling`,
-        `subscription_reclaiming` or `subscription_ended` for a renewal invoice of a subscription being canceled,
-        being reclaimed or ended.
-      operationId: pay-together
+        `BILLING_INVOICE_NOT_PAYABLE` for a void invoice; `BILLING_ORDER_FAILED`, `BILLING_ORDER_CANCELED` or
+        `BILLING_ORDER_EXPIRED` for an order in that state; and `BILLING_INVOICE_NOT_PAYABLE` with `metadata.reason`
+        `subscription_canceling`, `subscription_reclaiming` or `subscription_ended` for a renewal invoice of a
+        subscription being canceled, being reclaimed or ended.
+      operationId: batch-pay-invoices
       tags:
         - payments
       requestBody:
@@ -392,7 +392,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PayTogetherRequest"
+              $ref: "#/components/schemas/BatchPayInvoicesRequest"
       responses:
         "200":
           description: OK
@@ -402,15 +402,15 @@ paths:
                 $ref: "#/components/schemas/PaymentResult"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/payments:preview:
+  /api/v1/invoices:previewBatchPayment:
     query:
-      summary: Preview paying together
+      summary: Preview batch invoice payment
       description:
-        What paying these invoices together now would take from credit grants and from the balance, per
-        invoice in payment order, calculated as paying together does. Nothing is charged, reserved or created. Refused
-        with the same errors as paying together, except that insufficient funds show as a `gateway_amount` above zero
-        instead of an error.
-      operationId: preview-pay-together
+        What paying these invoices together now from eligible credit grants and balance would take, per
+        invoice in payment order, calculated as `batch-pay-invoices` does. Nothing is charged, reserved or created.
+        Open to the owner of the billing account. Refused with the same errors as `batch-pay-invoices`, except that
+        insufficient account funds show as a `shortfall_amount` above zero instead of an error.
+      operationId: preview-batch-invoice-payment
       tags:
         - payments
       requestBody:
@@ -418,14 +418,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PayTogetherPreviewRequest"
+              $ref: "#/components/schemas/BatchPaymentPreviewRequest"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PaymentPreview"
+                $ref: "#/components/schemas/BatchPaymentPreview"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 components:
@@ -777,8 +777,8 @@ components:
         payment_method_id:
           - payment_gateway
           - method_type
-    PayTogetherPreviewRequest:
-      description: Name at least one invoice or order to preview paying together. All must belong to one account in its currency.
+    BatchPaymentPreviewRequest:
+      description: Name at least one invoice or order to preview paying together from account funds. All must belong to one account in its currency.
       type: object
       properties:
         invoice_ids:
@@ -794,7 +794,7 @@ components:
             type: string
             format: uuid
       additionalProperties: false
-    PayTogetherRequest:
+    BatchPayInvoicesRequest:
       description: Name at least one invoice or order. All must belong to one account in its currency.
       type: object
       properties:
@@ -811,9 +811,9 @@ components:
             type: string
             format: uuid
         expected_amount:
-          description:
-            The amount due across all invoices, before credit grants or balance, as preview-pay-together gave
-            it. A different amount fails with `BILLING_AMOUNT_CHANGED` and nothing is charged. Omit to skip the check.
+          description: The amount due across all invoices, before credit grants or balance, as
+            `preview-batch-invoice-payment` gave it. A different amount fails with `BILLING_AMOUNT_CHANGED` and nothing
+            is charged. Omit to skip the check.
           allOf:
             - $ref: ../../type/v1/money.yaml#/components/schemas/Money
             - type: string
@@ -872,7 +872,7 @@ components:
         - credit_grant_id
         - name
         - amount
-    PaymentPreviewInvoice:
+    BatchPaymentPreviewInvoice:
       type: object
       properties:
         invoice_id:
@@ -895,7 +895,7 @@ components:
         - credit_applied
         - balance_applied
     PaymentPreview:
-      description: What paying would take, calculated as paying does. Nothing is charged or reserved.
+      description: What paying this invoice would take, calculated as `pay-invoice` does. Nothing is charged or reserved.
       type: object
       properties:
         funds:
@@ -928,11 +928,6 @@ components:
           description: The available balance after paying.
           allOf:
             - $ref: ../../type/v1/money.yaml#/components/schemas/Money
-        invoices:
-          description: "Paying together only: each invoice, in payment order."
-          type: array
-          items:
-            $ref: "#/components/schemas/PaymentPreviewInvoice"
       required:
         - currency
         - amount_due
@@ -941,6 +936,55 @@ components:
         - balance_applied
         - gateway_amount
         - balance_after
+    BatchPaymentPreview:
+      description: What paying these invoices together from account funds would take, calculated as `batch-pay-invoices` does. Nothing is charged or reserved.
+      type: object
+      properties:
+        funds:
+          $ref: ../type/v1/funds.yaml#/components/schemas/Funds
+        currency:
+          type: string
+        amount_due:
+          description: What is outstanding across the invoices before paying.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        credit_applied:
+          description: What credit grants would pay. Grants restricted to other purchases pay nothing here.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        credit_grants:
+          description: The credit grants that would pay, in the order used.
+          type: array
+          items:
+            $ref: "#/components/schemas/AppliedCredit"
+        balance_applied:
+          description: What the balance would pay.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        shortfall_amount:
+          description:
+            What account funds would fall short by. Calling `batch-pay-invoices` while this is above zero
+            is refused with `BILLING_INSUFFICIENT_FUNDS`.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        balance_after:
+          description: The available balance after paying.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        invoices:
+          description: Each invoice, in payment order.
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchPaymentPreviewInvoice"
+      required:
+        - currency
+        - amount_due
+        - credit_applied
+        - credit_grants
+        - balance_applied
+        - shortfall_amount
+        - balance_after
+        - invoices
     PaymentResult:
       type: object
       properties:

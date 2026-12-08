@@ -141,7 +141,7 @@ func findBillingCheckoutURL(consoleURL, operation string, fields map[string]any)
 		}
 	}
 
-	// PaymentResult from pay-invoice / pay-together when browser action is required.
+	// PaymentResult from pay-invoice / batch-pay-invoices when browser action is required.
 	if stringField(fields, "status") == "requires_action" {
 		if orderID := stringField(fields, "order_id"); orderID != "" {
 			return CheckoutURL(consoleURL, CheckoutTarget{OrderID: orderID})
