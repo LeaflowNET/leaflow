@@ -63,12 +63,18 @@ type Options struct {
 	Version string
 
 	Mode Mode
+
+	// ConsoleURL is the base web address of the user console, used to build
+	// hosted checkout links when a purchase waits for browser payment. Empty
+	// defaults to leaflow.DefaultConsoleURL.
+	ConsoleURL string
 }
 
 type Server struct {
-	client  *leaflow.Client
-	mode    Mode
-	version string
+	client     *leaflow.Client
+	mode       Mode
+	version    string
+	consoleURL string
 }
 
 func New(opts Options) (*Server, error) {
@@ -85,10 +91,16 @@ func New(opts Options) (*Server, error) {
 		return nil, errors.New("mcp: no client")
 	}
 
+	consoleURL := strings.TrimRight(strings.TrimSpace(opts.ConsoleURL), "/")
+	if consoleURL == "" {
+		consoleURL = leaflow.DefaultConsoleURL
+	}
+
 	return &Server{
-		client:  opts.Client,
-		mode:    mode,
-		version: opts.Version,
+		client:     opts.Client,
+		mode:       mode,
+		version:    opts.Version,
+		consoleURL: consoleURL,
 	}, nil
 }
 
@@ -220,6 +232,16 @@ states, so a call that satisfies it is a call that will be tried.
 
 	if s.client.ReadOnly() {
 		builder.WriteString("This server is read-only: it exposes no operation that changes anything.\n\n")
+	} else if s.hasCheckoutService() {
+		builder.WriteString(`Purchases, upgrades and renewals can be completed through web checkout: pass
+checkout.mode = "deferred" (or for swas, call create-purchase and poll
+get-purchase until state is checkout_open) so nothing is charged before the
+user confirms in the browser. When a reply includes checkout_url, show that
+link to the user to review pricing, apply promotion codes or trial grants, and
+complete payment, then poll the resource or checkout session until delivery
+finishes.
+
+`)
 	}
 
 	names := make([]string, 0)
@@ -230,6 +252,17 @@ states, so a call that satisfies it is a call that will be tried.
 	fmt.Fprintf(&builder, "Services: %s.", strings.Join(names, ", "))
 
 	return builder.String()
+}
+
+func (s *Server) hasCheckoutService() bool {
+	for _, service := range s.client.Services() {
+		switch service.Name {
+		case "billing", "compute", "swas", "fleet", "membership", "canopy", "mail", "okdata":
+			return true
+		}
+	}
+
+	return false
 }
 
 // addOperationTools gives every operation its own tool.
@@ -298,8 +331,9 @@ func writeToolDescription(op *leaflow.Operation) string {
 }
 
 // annotate states what kind of call this is, from the method the contract
-// declares. HTTP already defines these: a GET changes nothing, a DELETE
-// destroys, a PUT repeated is a PUT. Nothing is inferred from the name.
+// declares. HTTP already defines these: GET, HEAD, OPTIONS and QUERY change
+// nothing, DELETE destroys, PUT repeated is a PUT. Nothing is inferred from
+// the name.
 //
 // They are hints, and a client is free to ignore them — but a client that does
 // use them is one that asks before deleting a disk, which is the difference

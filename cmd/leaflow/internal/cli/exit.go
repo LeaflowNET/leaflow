@@ -138,7 +138,8 @@ func classify(err error) Failure {
 		errors.Is(err, output.ErrBadFieldPath),
 		errors.Is(err, mcp.ErrUnknownMode),
 		errors.Is(err, leaflow.ErrNoSuchService),
-		errors.Is(err, builtin.ErrAddressNotLocal):
+		errors.Is(err, builtin.ErrAddressNotLocal),
+		errors.Is(err, builtin.ErrInvalidCheckoutTarget):
 		return Failure{
 			Kind:     "usage",
 			Message:  err.Error(),
@@ -197,6 +198,18 @@ func classifyAPI(err *transport.APIError) Failure {
 // command's data and a wrapper can pipe the two apart.
 func (a *App) report(err error, format output.Format) int {
 	failure := classify(err)
+
+	var apiErr *transport.APIError
+	if failure.Hint == "" && errors.As(err, &apiErr) {
+		consoleURL := config.DefaultConsoleURL
+		if a.ext != nil && a.ext.Config != nil {
+			consoleURL = a.ext.Config.Context().ConsoleURL
+		}
+
+		if target := leaflow.FindErrorCheckoutURL(consoleURL, apiErr); target != "" {
+			failure.Hint = "open in browser: " + target
+		}
+	}
 
 	// Interruption is not a failure; exiting quietly avoids printing something
 	// that reads like a crash after Ctrl-C.

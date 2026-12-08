@@ -61,11 +61,12 @@ func newContextListCommand(ext *extension.Context) *cobra.Command {
 				one := cfg.Contexts[name]
 
 				items = append(items, map[string]any{
-					"name":    name,
-					"current": name == current,
-					"domain":  one.Domain,
-					"project": one.Project,
-					"account": one.Account,
+					"name":        name,
+					"current":     name == current,
+					"domain":      one.Domain,
+					"console_url": one.ConsoleURL,
+					"project":     one.Project,
+					"account":     one.Account,
 				})
 			}
 
@@ -107,11 +108,12 @@ func newContextUseCommand(ext *extension.Context) *cobra.Command {
 // a local stack does not require hand-writing YAML.
 func newContextSetCommand(ext *extension.Context) *cobra.Command {
 	var (
-		domain    string
-		issuer    string
-		clientID  string
-		project   string
-		endpoints []string
+		domain     string
+		issuer     string
+		consoleURL string
+		clientID   string
+		project    string
+		endpoints  []string
 	)
 
 	cmd := &cobra.Command{
@@ -124,6 +126,7 @@ func newContextSetCommand(ext *extension.Context) *cobra.Command {
 
 	cmd.Flags().StringVar(&domain, "domain", "", "address suffix shared by the services")
 	cmd.Flags().StringVar(&issuer, "issuer", "", "OIDC issuer, including the realm")
+	cmd.Flags().StringVar(&consoleURL, "console-url", "", "user console base URL for hosted checkout links")
 	cmd.Flags().StringVar(&clientID, "client-id", "", "OIDC client id; must be a public client")
 	cmd.Flags().StringVar(&project, "project", "", "project to select in this context")
 	cmd.Flags().StringArrayVar(&endpoints, "endpoint", nil,
@@ -146,6 +149,7 @@ func newContextSetCommand(ext *extension.Context) *cobra.Command {
 		}{
 			{"domain", domain, &one.Domain},
 			{"issuer", issuer, &one.Issuer},
+			{"console-url", strings.TrimRight(strings.TrimSpace(consoleURL), "/"), &one.ConsoleURL},
 			{"client-id", clientID, &one.ClientID},
 			{"project", project, &one.Project},
 		} {
@@ -163,12 +167,13 @@ func newContextSetCommand(ext *extension.Context) *cobra.Command {
 		}
 
 		return ext.Printer.Print(map[string]any{
-			"context":   name,
-			"domain":    one.Domain,
-			"issuer":    one.Issuer,
-			"project":   one.Project,
-			"endpoints": one.Endpoints,
-			"saved_to":  cfg.Path(),
+			"context":     name,
+			"domain":      one.Domain,
+			"issuer":      one.Issuer,
+			"console_url": one.ConsoleURL,
+			"project":     one.Project,
+			"endpoints":   one.Endpoints,
+			"saved_to":    cfg.Path(),
 		})
 	}
 

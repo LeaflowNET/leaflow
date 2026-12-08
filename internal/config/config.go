@@ -53,6 +53,10 @@ type Context struct {
 	// are separate realms backed by separate account stores.
 	Issuer string `mapstructure:"issuer" yaml:"issuer,omitempty"`
 
+	// ConsoleURL is the base web address of the user console, used to build
+	// hosted checkout links when a purchase waits for browser payment.
+	ConsoleURL string `mapstructure:"console_url" yaml:"console_url,omitempty"`
+
 	// ClientID must be a public client: this binary ships to every user's machine
 	// and cannot hold a secret.
 	ClientID string `mapstructure:"client_id" yaml:"client_id,omitempty"`
@@ -82,6 +86,10 @@ type Config struct {
 
 const (
 	DefaultIssuer = "https://auth.leaflow.net/realms/user"
+
+	// DefaultConsoleURL is the hosted user console origin, where Billing's
+	// checkout page lives at /checkout?session=<id>.
+	DefaultConsoleURL = "https://console.leaflow.net"
 
 	// DefaultClientID is a public client dedicated to the CLI. The console's
 	// client is confidential and cannot be reused here; a separate one also lets
@@ -244,6 +252,10 @@ func (x *Context) applyDefaults() {
 		x.Issuer = DefaultIssuer
 	}
 
+	if x.ConsoleURL == "" {
+		x.ConsoleURL = DefaultConsoleURL
+	}
+
 	if x.ClientID == "" {
 		x.ClientID = DefaultClientID
 	}
@@ -258,6 +270,7 @@ func (x *Context) applyEnv() {
 	}{
 		{"LEAFLOW_DOMAIN", &x.Domain},
 		{"LEAFLOW_ISSUER", &x.Issuer},
+		{"LEAFLOW_CONSOLE_URL", &x.ConsoleURL},
 		{"LEAFLOW_CLIENT_ID", &x.ClientID},
 		{"LEAFLOW_PROJECT", &x.Project},
 	} {
@@ -265,6 +278,8 @@ func (x *Context) applyEnv() {
 			*pair.target = value
 		}
 	}
+
+	x.ConsoleURL = strings.TrimRight(strings.TrimSpace(x.ConsoleURL), "/")
 }
 
 // Addresses is this context as the transport wants it: a domain rewrite and a
@@ -327,7 +342,7 @@ func (c *Config) Save() error {
 }
 
 func (x *Context) isEmpty() bool {
-	return x.Domain == "" && x.Issuer == "" && x.ClientID == "" &&
+	return x.Domain == "" && x.Issuer == "" && x.ConsoleURL == "" && x.ClientID == "" &&
 		x.Project == "" && x.Account == "" && len(x.Endpoints) == 0
 }
 

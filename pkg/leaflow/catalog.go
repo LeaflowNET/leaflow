@@ -104,10 +104,11 @@ func newCatalog(specs *spec.Set, services []string, limits catalogLimits) (*cata
 
 // isReadOnly reads the method, which is where HTTP states whether a request is
 // meant to change anything. It is the contract's own claim rather than a guess
-// about a name: `POST /instances/{id}/actions` is a write however it is spelled.
+// about a name: `POST /instances/{id}/actions` is a write however it is spelled,
+// while HTTP QUERY (RFC / OpenAPI 3.2) is a safe, idempotent read with a body.
 func isReadOnly(op *spec.Operation) bool {
-	switch op.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	switch strings.ToUpper(op.Method) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, "QUERY":
 		return true
 	default:
 		return false

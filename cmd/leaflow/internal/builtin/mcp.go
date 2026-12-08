@@ -110,9 +110,10 @@ the platform without handing it the ability to change anything.`,
 		}
 
 		server, err := mcp.New(mcp.Options{
-			Client:  client,
-			Version: version,
-			Mode:    mcp.Mode(tools),
+			Client:     client,
+			Version:    version,
+			Mode:       mcp.Mode(tools),
+			ConsoleURL: ext.Config.Context().ConsoleURL,
 		})
 		if err != nil {
 			return err

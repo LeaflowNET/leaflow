@@ -32,6 +32,7 @@ func Commands(ext *extension.Context, root *cobra.Command, version string) []*co
 		newAuthCommand(ext),
 		newProjectCommand(ext),
 		newContextCommand(ext),
+		newCheckoutCommand(ext),
 		newMCPCommand(ext, version),
 		newCompletionInstallCommand(root),
 		newUpdateCommand(ext, version),

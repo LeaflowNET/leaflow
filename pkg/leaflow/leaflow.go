@@ -63,9 +63,9 @@ type Options struct {
 	// exposes nothing looks identical to a working one until the first call.
 	Services []string
 
-	// ReadOnly drops every operation that is not a GET before any caller can see
-	// it. It is how an assistant is handed the platform without being handed the
-	// ability to change it.
+	// ReadOnly drops every operation that is not a safe read (GET, HEAD,
+	// OPTIONS, or QUERY) before any caller can see it. It is how an assistant is
+	// handed the platform without being handed the ability to change it.
 	ReadOnly bool
 
 	// AccessTokenOnly drops every operation that takes an access token, leaving

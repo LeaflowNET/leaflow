@@ -101,6 +101,28 @@ To update Leaflow, run:
 leaflow update
 ```
 
+## Web checkout
+
+Purchases created with deferred checkout (such as `compute create-instance` with
+`checkout.mode=deferred`, `swas create-purchase`, or a renewal Checkout Session)
+return a `checkout_session_id`. Open the hosted Console checkout page directly
+from the CLI:
+
+```sh
+leaflow checkout <checkout-session-id>
+leaflow checkout <checkout-session-id> --wait
+```
+
+On an interactive local terminal `leaflow checkout` opens your browser; over SSH
+or in scripts pass `--no-browser` (or `-o json`) to print the URL to open from
+any device. Generated commands that return an open checkout session also print
+the checkout link to stderr without altering stdout.
+
+In MCP (`leaflow mcp serve`), replies for pending purchases, open checkout
+sessions, unpaid orders/invoices, and `COMPUTE_PURCHASE_PENDING` /
+`BILLING_INSUFFICIENT_FUNDS` refusals automatically include `checkout_url` so an
+assistant can hand the user a browser payment link.
+
 ## Output
 
 Choose `-o table` (default), `-o json`, `-o yaml`, or `-o xml`. Use
@@ -259,12 +281,14 @@ op.Schema()                             // accepted inputs
 | `--project` / `LEAFLOW_PROJECT` | project for this run |
 | `--output` / `-o` | output format |
 | `LEAFLOW_TOKEN` | access token, for CI |
+| `LEAFLOW_CONSOLE_URL` | user console base URL for hosted checkout links (default `https://console.leaflow.net`) |
 
-Point a context at another deployment by changing its domain, or override one
+Point a context at another deployment by changing its domain, console URL, or overriding one
 service endpoint:
 
 ```sh
 leaflow context set local --domain leaflow.test \
+  --console-url https://console.leaflow.test \
   --endpoint service-name=https://service.leaflow.test:18100
 leaflow context use local
 ```

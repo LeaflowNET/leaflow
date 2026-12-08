@@ -225,6 +225,7 @@ func (a *App) buildKernel(cmd *cobra.Command) error {
 
 	a.rt.Client = client
 	a.rt.Printer = printer
+	a.rt.ConsoleURL = cfg.Context().ConsoleURL
 
 	a.ext.Config = cfg
 	a.ext.Tokens = tokens

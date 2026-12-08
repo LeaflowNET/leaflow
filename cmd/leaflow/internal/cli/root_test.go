@@ -231,3 +231,253 @@ func TestAnonymousCommandsWithoutLoginOrProject(t *testing.T) {
 		t.Fatalf("requests=%d, want only the public call", got)
 	}
 }
+
+func TestDynamicCommandPrintsCheckoutNoticeToStderr(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_TOKEN", "scoped-token")
+	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.leaflow.test")
+
+	const (
+		purchaseID = "11111111-1111-4111-8111-111111111111"
+		sessionID  = "22222222-2222-4222-8222-222222222222"
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/purchases/" + purchaseID:
+			_, _ = w.Write([]byte(`{
+				"id": "` + purchaseID + `",
+				"state": "checkout_open",
+				"checkout_session_id": "` + sessionID + `",
+				"delivered": false,
+				"billing_settled": false
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"swas": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+	if code := app.Run([]string{"swas", "get-purchase", purchaseID, "-o", "json"}); code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("stdout is not pure JSON: %v\n%s", err, out.String())
+	}
+	if _, leaked := decoded["checkout_url"]; leaked {
+		t.Fatalf("stdout JSON should keep raw contract payload without injected checkout_url: %s", out.String())
+	}
+
+	wantURL := "https://console.leaflow.test/checkout?session=" + sessionID
+	if !strings.Contains(stderr.String(), wantURL) {
+		t.Fatalf("stderr missing checkout notice %q:\n%s", wantURL, stderr.String())
+	}
+}
+
+func TestConflictPendingPurchaseIncludesCheckoutHint(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_TOKEN", "scoped-token")
+	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.leaflow.test")
+
+	const (
+		instanceID = "ins_01h2xcejqtf2nbrexx3vqjhp41"
+		sessionID  = "22222222-2222-4222-8222-222222222222"
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{
+			"code": "COMPUTE_PURCHASE_PENDING",
+			"message": "purchase still awaits checkout",
+			"meta": {"checkout_session_id": "` + sessionID + `"}
+		}`))
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"compute": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+	if code := app.Run([]string{"compute", "delete-instance", instanceID, "-o", "json"}); code != ExitAPI {
+		t.Fatalf("code=%d want=%d stderr=%s", code, ExitAPI, stderr.String())
+	}
+
+	wantURL := "https://console.leaflow.test/checkout?session=" + sessionID
+	if !strings.Contains(stderr.String(), wantURL) {
+		t.Fatalf("error hint missing checkout url %q:\n%s", wantURL, stderr.String())
+	}
+}
+
+func TestCheckoutCommandBuildsURLAndWaitsForPayment(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_TOKEN", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_CREDENTIAL_STORE", "file")
+	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.leaflow.test")
+
+	const (
+		sessionID = "22222222-2222-4222-8222-222222222222"
+		orderID   = "33333333-3333-4333-8333-333333333333"
+		invoiceID = "44444444-4444-4444-8444-444444444444"
+	)
+
+	// Without --wait, no credentials are required.
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+	if code := app.Run([]string{"checkout", sessionID, "--promotion", "WELCOME", "--no-browser", "-o", "json"}); code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+
+	var immediate struct {
+		CheckoutURL       string `json:"checkout_url"`
+		CheckoutSessionID string `json:"checkout_session_id"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &immediate); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	wantURL := "https://console.leaflow.test/checkout?promotion=WELCOME&session=" + sessionID
+	if immediate.CheckoutURL != wantURL || immediate.CheckoutSessionID != sessionID {
+		t.Fatalf("unexpected immediate output: %+v", immediate)
+	}
+
+	// Invalid usage returns ExitUsage.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout"}); code != ExitUsage {
+		t.Fatalf("missing target code=%d, want %d", code, ExitUsage)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--order", orderID}); code != ExitUsage {
+		t.Fatalf("conflicting target code=%d, want %d", code, ExitUsage)
+	}
+
+	// With --wait, poll session (open -> complete) and then order (invoice open -> paid).
+	var sessionPolls, orderPolls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer account-token" {
+			t.Errorf("unexpected authorization: %q", r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/api/v1/checkout-sessions/" + sessionID:
+			if sessionPolls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"open","order_id":null,"subscriptions":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"complete","order_id":"` + orderID + `","subscriptions":[]}`))
+		case "/api/v1/orders/" + orderID:
+			if orderPolls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"open"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"paid"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"billing": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore(cfg.CurrentName(), auth.StorageFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&auth.Credentials{AccountToken: "account-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--wait", "--interval", "10ms", "--no-browser", "-o", "json"}); code != ExitOK {
+		t.Fatalf("wait code=%d stderr=%s", code, stderr.String())
+	}
+
+	var waited map[string]any
+	if err := json.Unmarshal(out.Bytes(), &waited); err != nil {
+		t.Fatalf("invalid wait json: %v\n%s", err, out.String())
+	}
+	if waited["order_id"] != orderID || waited["invoice_status"] != "paid" {
+		t.Fatalf("unexpected wait result: %#v", waited)
+	}
+	if sessionPolls.Load() < 2 || orderPolls.Load() < 2 {
+		t.Fatalf("expected polling across open->complete->paid, got sessionPolls=%d orderPolls=%d", sessionPolls.Load(), orderPolls.Load())
+	}
+}
+
+func TestCheckoutWaitFailsOnExpiredSession(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_TOKEN", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_CREDENTIAL_STORE", "file")
+
+	const sessionID = "22222222-2222-4222-8222-222222222222"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"expired","order_id":null,"subscriptions":[]}`))
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"billing": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore(cfg.CurrentName(), auth.StorageFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&auth.Credentials{AccountToken: "account-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+	if code := app.Run([]string{"checkout", sessionID, "--wait", "--interval", "10ms", "--no-browser"}); code == ExitOK {
+		t.Fatalf("expected non-zero exit for expired session, got ok; out=%s", out.String())
+	}
+	if !strings.Contains(stderr.String(), "expired") {
+		t.Fatalf("expected expired message on stderr, got: %s", stderr.String())
+	}
+}

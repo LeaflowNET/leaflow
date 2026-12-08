@@ -34,6 +34,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	one.Domain = "leaflow.test"
 	one.ClientID = "custom-client"
 	one.Issuer = "https://auth.example.test/realms/other"
+	one.ConsoleURL = "https://console.example.test"
 	one.Project = "p-1"
 	one.Endpoints = map[string]string{
 		"compute": "https://compute.leaflow.test:18100",
@@ -57,6 +58,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 		{"domain", got.Domain, "leaflow.test"},
 		{"client_id", got.ClientID, "custom-client"},
 		{"issuer", got.Issuer, "https://auth.example.test/realms/other"},
+		{"console_url", got.ConsoleURL, "https://console.example.test"},
 		{"project", got.Project, "p-1"},
 		{"endpoint", got.Endpoints["compute"], "https://compute.leaflow.test:18100"},
 	} {
@@ -85,7 +87,7 @@ func TestSaveDoesNotPersistDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, leaked := range []string{config.DefaultIssuer, config.DefaultClientID} {
+	for _, leaked := range []string{config.DefaultIssuer, config.DefaultConsoleURL, config.DefaultClientID} {
 		if strings.Contains(string(written), leaked) {
 			t.Errorf("default %q was written to the config:\n%s", leaked, written)
 		}
@@ -202,12 +204,17 @@ func TestEnvironmentBeatsFile(t *testing.T) {
 	cfg.EditContext("").Domain = "from-file.test"
 
 	t.Setenv("LEAFLOW_DOMAIN", "from-env.test")
+	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.env.test/")
 	t.Setenv("LEAFLOW_PROJECT", "p-env")
 
 	active := cfg.Context()
 
 	if active.Domain != "from-env.test" {
 		t.Errorf("domain = %q, want the environment to win", active.Domain)
+	}
+
+	if active.ConsoleURL != "https://console.env.test" {
+		t.Errorf("console_url = %q, want trailing slash trimmed and environment to win", active.ConsoleURL)
 	}
 
 	if active.Project != "p-env" {

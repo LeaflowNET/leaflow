@@ -109,3 +109,27 @@ func TestRequestKeepsValidationDetails(t *testing.T) {
 		t.Fatalf("the aggregated diagnostic lost the value: %s", validationErr.Diagnostic())
 	}
 }
+
+func TestReadOnlyIncludesQueryOperations(t *testing.T) {
+	client, err := New(Options{
+		Services: []string{"billing"},
+		ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"search-prices", "preview-checkout-session"} {
+		op, err := client.Operation("billing", id)
+		if err != nil {
+			t.Fatalf("read-only client dropped QUERY operation billing/%s: %v", id, err)
+		}
+		if !op.ReadOnly() {
+			t.Errorf("billing/%s.ReadOnly() = false, want true", id)
+		}
+	}
+
+	if _, err := client.Operation("billing", "confirm-checkout-session"); err == nil {
+		t.Fatal("read-only client exposed write operation billing/confirm-checkout-session")
+	}
+}

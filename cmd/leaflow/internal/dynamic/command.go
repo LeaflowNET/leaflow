@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/LeaflowNET/leaflow/pkg/leaflow"
 	"github.com/LeaflowNET/leaflow/pkg/naming"
 	"github.com/LeaflowNET/leaflow/pkg/output"
 	"github.com/LeaflowNET/leaflow/pkg/spec"
@@ -24,8 +25,9 @@ import (
 // and --output is not known until after; commands read these fields when they
 // run, not when they are created.
 type Runtime struct {
-	Client  *transport.Client
-	Printer *output.Printer
+	Client     *transport.Client
+	Printer    *output.Printer
+	ConsoleURL string
 }
 
 func NewCommand(use string, op *spec.Operation, rt *Runtime) *cobra.Command {
@@ -101,7 +103,17 @@ func run(cmd *cobra.Command, args []string, binding *Binding, rt *Runtime) error
 		return err
 	}
 
-	return rt.Printer.Print(result)
+	if err := rt.Printer.Print(result); err != nil {
+		return err
+	}
+
+	if rt.Printer.Notice != nil {
+		if target := leaflow.FindCheckoutURL(rt.ConsoleURL, binding.Operation.Service, binding.Operation.ID, result); target != "" {
+			fmt.Fprintf(rt.Printer.Notice, "complete checkout in your browser: %s\n", target)
+		}
+	}
+
+	return nil
 }
 
 type localFile string
