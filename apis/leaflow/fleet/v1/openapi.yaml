@@ -2041,6 +2041,13 @@ paths:
         - Privilege
       parameters:
         - $ref: "#/components/parameters/MachineId"
+        - name: user_id
+          in: query
+          description: Target project member; defaults to the caller. Reading another member's setting requires a matching `privilege.approve` delegation or machine-level privilege approval permission
+          explode: false
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: OK
@@ -2055,20 +2062,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     put:
-      summary: Decide the caller's privilege requests on a machine without asking
+      summary: Decide a member's privilege requests on a machine without asking
       description: |-
-        Has the caller's privilege requests on the machine decided without asking them, in
+        Has the target member's privilege requests on the machine decided without asking them, in
         `mode`, until `expires_at`, or until removed when `expires_at` is null, replacing any
         earlier automatic approval. `automatic_review` is recommended; with `always_approve` any
-        program that runs as the account becomes root without anyone being asked. It applies to
-        the caller's own account only, which is created if the caller has none yet, and only
-        while they may become root on the machine. Fails with `INVALID_ARGUMENT` when
-        `expires_at` has passed.
+        program that runs as the account becomes root without anyone being asked. Defaults to
+        the caller's own account (created if absent) and applies only while the account may become
+        root on the machine. Acting on another member's account requires a `privilege.approve`
+        delegation or machine-level `fleet:privilege.approve`, plus `fleet:machines.admin` on the
+        machine. Fails with `INVALID_ARGUMENT` when `expires_at` has passed.
       operationId: update-privilege-auto-approval
       tags:
         - Privilege
       parameters:
         - $ref: "#/components/parameters/MachineId"
+        - name: user_id
+          in: query
+          description: Target project member; defaults to the caller
+          explode: false
+          schema:
+            type: string
+            format: uuid
       requestBody:
         required: true
         content:
@@ -2089,15 +2104,22 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
     delete:
-      summary: Remove the caller's automatic approval for a machine
+      summary: Remove a member's automatic approval for a machine
       description: |-
-        Removes it: the caller is asked about every later privilege request on the machine.
-        Removing one that does not exist succeeds.
+        Removes it: the target member (or their authorized approvers) is asked about every later
+        privilege request on the machine. Removing one that does not exist succeeds.
       operationId: delete-privilege-auto-approval
       tags:
         - Privilege
       parameters:
         - $ref: "#/components/parameters/MachineId"
+        - name: user_id
+          in: query
+          description: Target project member; defaults to the caller
+          explode: false
+          schema:
+            type: string
+            format: uuid
       responses:
         "204":
           description: Removed
@@ -2109,16 +2131,23 @@ paths:
                 $ref: "#/components/schemas/Error"
   /api/v1/privilege-auto-approvals:
     get:
-      summary: List the caller's automatic approvals
+      summary: List automatic approvals
       description: |-
-        Returns the caller's automatic approvals on the machines of the current project that are
-        in effect, the most recently set first.
+        Returns the target member's automatic approvals on the machines of the current project that
+        are in effect, the most recently set first. Defaults to the caller.
       operationId: list-privilege-auto-approvals
       tags:
         - Privilege
       parameters:
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: user_id
+          in: query
+          description: Return only the automatic approvals of this project member; defaults to the caller
+          explode: false
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: OK
@@ -2134,10 +2163,12 @@ paths:
                 $ref: "#/components/schemas/Error"
   /api/v1/privilege-requests:
     get:
-      summary: List the caller's privilege requests
+      summary: List privilege requests visible to the caller
       description: |-
-        Returns the caller's privilege requests on the project's machines, newest first. Requests
-        are kept for 30 days.
+        Returns privilege requests on the project's machines for the caller's own account and, when
+        `include_delegated` is true (default), requests the caller is authorized to decide via a
+        `privilege.approve` delegation or machine-level `fleet:privilege.approve` (subject to
+        `fleet:machines.admin` parity). Newest first; requests are kept for 30 days.
       operationId: list-privilege-requests
       tags:
         - Privilege
@@ -2157,6 +2188,20 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: user_id
+          in: query
+          description: Return only the requests for this project member
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: include_delegated
+          in: query
+          description: Include requests of other members the caller is authorized to approve; defaults to true
+          explode: false
+          schema:
+            type: boolean
+            default: true
       responses:
         "200":
           description: OK
@@ -2751,6 +2796,174 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/v1/directory/delegations:
+    get:
+      summary: List account delegations
+      description: |-
+        Returns project-scoped account delegations visible to the caller: delegations granted by
+        the caller, delegations received by the caller directly or through a directory group, or
+        all project delegations for callers holding `fleet:directory.manage`. Expired delegations
+        are omitted by default unless `include_expired` is true.
+      operationId: list-account-delegations
+      tags:
+        - Directory
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: direction
+          in: query
+          description: Filter by relationship to the caller (`all`, `granted`, or `received`); defaults to `all`
+          explode: false
+          schema:
+            $ref: "#/components/schemas/AccountDelegationDirection"
+        - name: principal_user_id
+          in: query
+          description: Return only delegations granted by this member
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: grantee_user_id
+          in: query
+          description: Return only delegations granted directly to this member
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: grantee_group_id
+          in: query
+          description: Return only delegations granted to this directory group
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: machine_id
+          in: query
+          description: Return only delegations scoped to this machine
+          explode: false
+          schema:
+            type: string
+            format: uuid
+        - name: include_expired
+          in: query
+          description: Include expired delegations; defaults to false
+          explode: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountDelegationList"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Create an account delegation
+      description: |-
+        Delegates selected session or privilege-approval capabilities on the caller's own account
+        in the current project (optionally limited to a single machine) to another active project
+        member or directory group. Provide exactly one of `grantee_user_id` or `grantee_group_id`.
+        Explicit IAM deny rules on the grantee always take precedence over delegations.
+      operationId: create-account-delegation
+      tags:
+        - Directory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountDelegationRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountDelegationResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/directory/delegations/{delegationId}:
+    get:
+      summary: Get an account delegation
+      description: Returns a single account delegation visible to the caller.
+      operationId: get-account-delegation
+      tags:
+        - Directory
+      parameters:
+        - $ref: "#/components/parameters/AccountDelegationId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountDelegationResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    patch:
+      summary: Update an account delegation
+      description: |-
+        Updates the capabilities or expiration time of a delegation granted by the caller.
+        Participants whose effective rights are no longer covered are ended immediately.
+      operationId: update-account-delegation
+      tags:
+        - Directory
+      parameters:
+        - $ref: "#/components/parameters/AccountDelegationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccountDelegationRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountDelegationResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: Revoke an account delegation
+      description: |-
+        Deletes an account delegation granted by the caller (or any project delegation when the
+        caller holds `fleet:directory.manage`). Deleting one that does not exist succeeds. Active
+        participants relying on the revoked delegation are detached immediately.
+      operationId: delete-account-delegation
+      tags:
+        - Directory
+      parameters:
+        - $ref: "#/components/parameters/AccountDelegationId"
+      responses:
+        "204":
+          description: Deleted
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/sessions:
     get:
       summary: List sessions
@@ -2934,6 +3147,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/sessions/{sessionId}/shares:
+    get:
+      summary: List session shares
+      description: |-
+        Returns the active shares configured on a session. Available to the session owner and
+        callers holding `fleet:sessions.manage` on the session's machine.
+      operationId: list-session-shares
+      tags:
+        - Session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionShareList"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Share a session
+      description: |-
+        Grants a project member or directory group `view` or `control` access to an open session,
+        optionally until `expires_at`. Creating a share for the same grantee replaces its role and
+        expiration. Available to the session owner and callers holding `fleet:sessions.manage`.
+      operationId: create-session-share
+      tags:
+        - Session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionShareRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionShareResource"
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/sessions/{sessionId}/shares/{shareId}:
+    delete:
+      summary: Revoke a session share
+      description: |-
+        Removes a share from the session and detaches any participant whose effective access is no
+        longer covered. Available to the session owner and callers holding `fleet:sessions.manage`.
+      operationId: delete-session-share
+      tags:
+        - Session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - $ref: "#/components/parameters/SessionShareId"
+      responses:
+        "204":
+          description: Deleted
         default:
           description: Error
           content:
@@ -3524,6 +3812,20 @@ components:
         minLength: 1
         maxLength: 40
         pattern: "^[a-z0-9-]+$"
+    SessionShareId:
+      name: shareId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AccountDelegationId:
+      name: delegationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   schemas:
     Error:
       $ref: ../../type/v1/error.yaml#/components/schemas/Error
@@ -4590,6 +4892,253 @@ components:
             - string
             - "null"
           format: date-time
+        caller_access:
+          description: Effective access level of the authenticated caller to this session
+          $ref: "#/components/schemas/SessionAccessLevel"
+      additionalProperties: false
+    SessionAccessLevel:
+      description: Effective access level of a caller to a session (`owner`, `control`, `view`, or `none`).
+      type: string
+      enum:
+        - none
+        - view
+        - control
+        - owner
+    DirectoryGroupSummary:
+      description: Compact reference to a project directory POSIX group.
+      type: object
+      required:
+        - id
+        - name
+        - gid
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        gid:
+          type: integer
+          format: int64
+      additionalProperties: false
+    SessionShareRole:
+      description: Access level granted by a session share (`view` for read-only, `control` for interactive).
+      type: string
+      enum:
+        - view
+        - control
+    SessionShareResource:
+      type: object
+      required:
+        - id
+        - session_id
+        - grantee_user
+        - grantee_group
+        - role
+        - created_by
+        - expires_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+        grantee_user:
+          anyOf:
+            - $ref: "#/components/schemas/NamedIdentity"
+            - type: "null"
+        grantee_group:
+          anyOf:
+            - $ref: "#/components/schemas/DirectoryGroupSummary"
+            - type: "null"
+        role:
+          $ref: "#/components/schemas/SessionShareRole"
+        created_by:
+          $ref: "#/components/schemas/NamedIdentity"
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+    SessionShareList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionShareResource"
+      additionalProperties: false
+    CreateSessionShareRequest:
+      type: object
+      required:
+        - role
+      properties:
+        grantee_user_id:
+          description: Project member to share the session with; mutually exclusive with `grantee_group_id`
+          type: string
+          format: uuid
+        grantee_group_id:
+          description: Project directory group to share the session with; mutually exclusive with `grantee_user_id`
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/SessionShareRole"
+        expires_at:
+          description: Optional expiration timestamp (UTC); null or omitted means until session close or revocation
+          type:
+            - string
+            - "null"
+          format: date-time
+      additionalProperties: false
+    AccountDelegationCapability:
+      description: Capability delegated from one project member's account to another member or directory group.
+      type: string
+      enum:
+        - session.view
+        - session.control
+        - session.open
+        - privilege.approve
+    AccountDelegationDirection:
+      type: string
+      enum:
+        - all
+        - granted
+        - received
+    AccountDelegationResource:
+      type: object
+      required:
+        - id
+        - principal
+        - grantee_user
+        - grantee_group
+        - machine_id
+        - capabilities
+        - created_by
+        - expires_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        principal:
+          $ref: "#/components/schemas/NamedIdentity"
+        grantee_user:
+          anyOf:
+            - $ref: "#/components/schemas/NamedIdentity"
+            - type: "null"
+        grantee_group:
+          anyOf:
+            - $ref: "#/components/schemas/DirectoryGroupSummary"
+            - type: "null"
+        machine_id:
+          description: Optional machine scope; null applies to every machine in the project
+          type:
+            - string
+            - "null"
+          format: uuid
+        capabilities:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/AccountDelegationCapability"
+        created_by:
+          $ref: "#/components/schemas/NamedIdentity"
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+    AccountDelegationList:
+      type: object
+      required:
+        - items
+        - total_count
+        - page
+        - page_size
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountDelegationResource"
+        total_count:
+          type: integer
+          format: int64
+          minimum: 0
+        page:
+          type: integer
+          format: int64
+          minimum: 1
+        page_size:
+          type: integer
+          format: int64
+          minimum: 1
+      additionalProperties: false
+    CreateAccountDelegationRequest:
+      type: object
+      required:
+        - capabilities
+      properties:
+        grantee_user_id:
+          description: Target project member; mutually exclusive with `grantee_group_id`
+          type: string
+          format: uuid
+        grantee_group_id:
+          description: Target project directory group; mutually exclusive with `grantee_user_id`
+          type: string
+          format: uuid
+        machine_id:
+          description: Optional machine scope; null or omitted applies to all machines in the project
+          type:
+            - string
+            - "null"
+          format: uuid
+        capabilities:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/AccountDelegationCapability"
+        expires_at:
+          description: Optional expiration timestamp (UTC); null or omitted means until revoked
+          type:
+            - string
+            - "null"
+          format: date-time
+      additionalProperties: false
+    UpdateAccountDelegationRequest:
+      type: object
+      properties:
+        capabilities:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/AccountDelegationCapability"
+        expires_at:
+          description: Optional new expiration timestamp (UTC); pass null to clear expiration
+          type:
+            - string
+            - "null"
+          format: date-time
       additionalProperties: false
     SessionList:
       type: object
@@ -4622,6 +5171,15 @@ components:
         - machine_id
       properties:
         machine_id:
+          type: string
+          format: uuid
+        user_id:
+          description: |-
+            Optional project member whose account the session runs as; defaults to the caller.
+            Opening a session for another member requires a matching `session.open` delegation or
+            `fleet:machines.login_as` on the machine, and the target member must hold
+            `fleet:machines.login`. When the target holds `fleet:machines.admin`, the caller must
+            also hold `fleet:machines.admin`.
           type: string
           format: uuid
         desktop:
@@ -5417,6 +5975,9 @@ components:
         machine_id:
           type: string
           format: uuid
+        user:
+          description: The project member this automatic approval applies to
+          $ref: "#/components/schemas/NamedIdentity"
         mode:
           $ref: "#/components/schemas/PrivilegeAutoApprovalMode"
         expires_at:
@@ -5529,6 +6090,9 @@ components:
         machine_id:
           type: string
           format: uuid
+        user:
+          description: The project member whose account asked to become root
+          $ref: "#/components/schemas/NamedIdentity"
         session_id:
           description: |-
             The session the asking program runs in; null when it runs in none, such as after an
@@ -5934,8 +6498,6 @@ components:
           format: byte
           maxLength: 262144
       additionalProperties: false
-    CheckoutOptions:
-      $ref: ../../billing/type/v1/checkout.yaml#/components/schemas/CheckoutOptions
     PlanQuotas:
       description: Capability switches and quota limits enforced for a Fleet plan. Null limits mean unlimited.
       type: object
@@ -6254,8 +6816,6 @@ components:
           format: int32
           minimum: 1
           default: 1
-        checkout:
-          $ref: "#/components/schemas/CheckoutOptions"
       additionalProperties: false
     ChangeSubscriptionRequest:
       type: object
@@ -6278,8 +6838,6 @@ components:
           minimum: 1
         effective:
           $ref: "#/components/schemas/PlanChangeEffective"
-        checkout:
-          $ref: "#/components/schemas/CheckoutOptions"
       additionalProperties: false
     SubscriptionCheckoutResponse:
       type: object

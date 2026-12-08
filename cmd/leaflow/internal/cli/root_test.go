@@ -481,3 +481,129 @@ func TestCheckoutWaitFailsOnExpiredSession(t *testing.T) {
 		t.Fatalf("expected expired message on stderr, got: %s", stderr.String())
 	}
 }
+
+func TestCheckoutPayHeadless(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_TOKEN", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_CREDENTIAL_STORE", "file")
+
+	const (
+		sessionID = "22222222-2222-4222-8222-222222222222"
+		orderID   = "33333333-3333-4333-8333-333333333333"
+		invoiceID = "44444444-4444-4444-8444-444444444444"
+	)
+
+	var updatedBody, confirmedBody map[string]any
+	var expiredCalled, failConfirm bool
+	total := "12.5000000000"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID:
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"open","revision":1,"total":"` + total + `","currency":"USD","order_id":null,"subscriptions":[]}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID:
+			_ = json.NewDecoder(r.Body).Decode(&updatedBody)
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"open","revision":2,"total":"10.0000000000","currency":"USD","order_id":null,"subscriptions":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID+":confirm":
+			_ = json.NewDecoder(r.Body).Decode(&confirmedBody)
+			if failConfirm {
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"error":{"code":402,"status":"FAILED_PRECONDITION","reason":"BILLING_INSUFFICIENT_FUNDS","message":"insufficient funds"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"checkout_session":{"id":"` + sessionID + `","status":"complete","order_id":"` + orderID + `"},"order":{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"paid"}}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID+":expire":
+			expiredCalled = true
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"expired","order_id":null,"subscriptions":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"billing": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore(cfg.CurrentName(), auth.StorageFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&auth.Credentials{AccountToken: "account-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+
+	// Non-zero total without --yes refuses before calling confirm.
+	if code := app.Run([]string{"checkout", sessionID, "--pay"}); code == ExitOK {
+		t.Fatalf("expected non-zero exit without --yes; out=%s", out.String())
+	}
+	if confirmedBody != nil {
+		t.Fatalf("confirm should not have been called without --yes")
+	}
+
+	// Exceeding --max-amount refuses before calling confirm.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--max-amount", "5", "--yes"}); code == ExitOK {
+		t.Fatalf("expected non-zero exit when exceeding max-amount; out=%s", out.String())
+	}
+
+	// Update promotion + auto-renew then confirm atomically with payment_behavior=error_if_incomplete.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--promotion", "SAVE20", "--auto-renew=true", "--max-amount", "15", "--yes", "-o", "json"}); code != ExitOK {
+		t.Fatalf("pay code=%d stderr=%s", code, stderr.String())
+	}
+	if updatedBody["promotion_code"] != "SAVE20" || updatedBody["auto_renew"] != true {
+		t.Fatalf("unexpected update body: %#v", updatedBody)
+	}
+	if confirmedBody["expected_amount"] != "10.0000000000" || confirmedBody["payment_behavior"] != "error_if_incomplete" || confirmedBody["expected_revision"] != float64(2) {
+		t.Fatalf("unexpected confirm body: %#v", confirmedBody)
+	}
+	var paid map[string]any
+	if err := json.Unmarshal(out.Bytes(), &paid); err != nil {
+		t.Fatalf("invalid pay json: %v\n%s", err, out.String())
+	}
+	if paid["paid"] != true || paid["order_id"] != orderID || paid["invoice_status"] != "paid" {
+		t.Fatalf("unexpected pay output: %#v", paid)
+	}
+
+	// Zero-total succeeds without --yes.
+	total = "0.0000000000"
+	confirmedBody = nil
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "-o", "json"}); code != ExitOK {
+		t.Fatalf("zero-total pay code=%d stderr=%s", code, stderr.String())
+	}
+
+	// --expire-on-failure expires the open session when payment fails.
+	total = "12.5000000000"
+	failConfirm = true
+	expiredCalled = false
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--yes", "--expire-on-failure"}); code == ExitOK {
+		t.Fatalf("expected failure on insufficient funds")
+	}
+	if !expiredCalled {
+		t.Fatalf("expected expire-checkout-session to be called on --expire-on-failure")
+	}
+
+	// --pay with --order returns ExitUsage.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", "--order", orderID, "--pay", "--yes"}); code != ExitUsage {
+		t.Fatalf("expected ExitUsage for --pay --order, got %d", code)
+	}
+}

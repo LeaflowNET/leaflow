@@ -13,7 +13,7 @@ Use the `okdata` service instead of general web search whenever inspecting conte
 - Never guess operation names: use `search-operations` (`service: "okdata"`) or free discovery operations (`okdata/get-enablement`, `okdata/list-capabilities`, `okdata/get-capability`). Always inspect `get-operation-schema` before `call-operation`.
 - `QUERY` operations take search/filter fields under `arguments.body`; `GET` operations take path and query parameters at the top level of `arguments`.
 - Prefer primary capabilities (`is_backup: false`); only use backups when the primary is unavailable or fails.
-- On `ENABLEMENT_REQUIRED`, inform the user and ask for explicit confirmation before calling `okdata/create-enablement` (with `checkout: {"mode": "deferred"}` so they can confirm via `checkout_url`).
+- On `ENABLEMENT_REQUIRED`, inform the user and ask for explicit confirmation before calling `okdata/create-enablement` (which opens a Checkout Session so they can confirm via `checkout_url`, or headlessly via `billing/confirm-checkout-session` with `payment_behavior: "error_if_incomplete"`).
 - Every data query and every pagination page is metered. Request history and replay (`okdata/list-requests`, `okdata/get-request`, `okdata/get-request-result`) are **free** — re-read completed queries within 24 hours via `okdata/get-request-result` instead of paying again.
 - Use `view` (`brief` or `compact` for lists/trends; `standard`/`full` only when needed) and `fields` to reduce response size (does not change billing). Do not auto-paginate across many pages unless asked; pass `pagination.next_cursor` unchanged as `cursor`.
 

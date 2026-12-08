@@ -18,7 +18,7 @@
 - Resolve the instance type, subnet, security groups, volume type, and Billing `price_id`s from live lists. The default security group is **not** applied automatically.
 - Ensure `boot_volume.size_gib >= min_volume_size_gib` and instance type memory `>= min_memory_mib`.
 - Prefer omitting `password` when Fleet or SSH keys are used. Only set `password: {"type": "generated"}` when password login is explicitly needed; never invent weak hand-typed passwords.
-- Prefer `checkout: {"mode": "deferred"}` unless the user explicitly asks to charge account balance directly (`automatic`).
+- `compute/create-instance` always opens a Billing Checkout Session (it accepts no `checkout` field). Complete it via `checkout_url` in the browser, or via `billing/confirm-checkout-session` with `payment_behavior: "error_if_incomplete"` when the user explicitly requests headless balance payment.
 
 ## After Creating
 
