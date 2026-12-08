@@ -2,7 +2,9 @@ paths:
   /api/v1/usage-charges:
     get:
       summary: List usage charges
-      description: Priced usage charges in the requested scope; members with the project permission `billing:finance.manage` list a project's charges with `project_ids`. Usage that had no price when it occurred is never charged later.
+      description: Priced usage charges in the requested scope; members with the project permission
+        `billing:finance.manage` list a project's charges with `project_ids`. Usage that had no price when it occurred
+        is never charged later.
       operationId: list-usage-charges
       tags:
         - usage-charges
@@ -49,7 +51,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/UsageChargeList"
         default:
-          $ref: ./openapi.yaml#/components/responses/Error
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/usage-charges:breakdown:
+    query:
+      summary: Break down usage charges
+      description: |-
+        Calculates the cost breakdown of a metered usage slice on a subscription item at `occurred_at`, per item and in
+        total. Nothing is stored or charged. Settled items return the recorded window's unit rate and allowance
+        coverage; invoiced items also include finalized discounts, tax, and net payment source splits once paid; items
+        not yet settled are evaluated against the historical rate and account discounts effective at `occurred_at`.
+        Items that had no effective rate at `occurred_at` return `unpriced` with null amounts rather than zero.
+
+        Open to the owner of the billing account that covers `occurred_at` and to members of the subscription's project
+        with the project permission `billing:finance.manage` when that project is currently assigned to the same
+        account.
+
+        Refused with:
+
+        - 400 `BILLING_USAGE_BREAKDOWN_INVALID` when any input field is invalid (`metadata.field`), the subscription item is
+          not metered, `occurred_at` is outside the item's active service period or project assignment, a duration
+          exceeds 31 days or crosses a rate-rule or discount boundary, or `duration_seconds` is given for a
+          non-duration meter;
+        - 404 `BILLING_SUBSCRIPTION_ITEM_NOT_FOUND` when `subscription_item_id` does not exist.
+      operationId: get-usage-charge-breakdown
+      tags:
+        - usage-charges
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UsageChargeBreakdownRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageChargeBreakdown"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/usage-charges:batchBreakdown:
+    query:
+      summary: Batch break down usage charges
+      description: |-
+        Calculates cost breakdowns for up to 100 metered usage slices (at most 1000 measured entries in total) in a
+        single read-only snapshot, returning one outcome per request in request order, including per-entry errors.
+        Nothing is stored or charged. Each entry follows the same pricing, allowance, discount, tax, and funding rules
+        as `get-usage-charge-breakdown` and is authorized independently.
+
+        Refused at the batch level with 400 `BILLING_USAGE_BREAKDOWN_INVALID` when `requests` is empty, exceeds 100
+        entries, or contains more than 1000 total measured items across the batch.
+      operationId: batch-get-usage-charge-breakdowns
+      tags:
+        - usage-charges
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchUsageChargeBreakdownRequest"
+      responses:
+        "200":
+          description: Breakdown results per request, in request order, including per-entry errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchUsageChargeBreakdownResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
 components:
   schemas:
     UsageCharge:
@@ -70,7 +140,9 @@ components:
           type: string
           format: uuid
         project:
-          description: The project and its current name. Absent when the project cannot be read; `project_id` still identifies it.
+          description:
+            The project and its current name. Absent when the project cannot be read; `project_id` still
+            identifies it.
           oneOf:
             - $ref: ../../type/v1/identity.yaml#/components/schemas/NamedIdentity
             - type: "null"
@@ -107,7 +179,9 @@ components:
         unit_amount:
           $ref: ../../type/v1/money.yaml#/components/schemas/Money
         unit_quantity:
-          description: "The quantity `unit_amount` prices, such as 1000000 tokens or 3600 seconds: `amount` is `quantity` × `unit_amount` ÷ `unit_quantity`."
+          description:
+            "The quantity `unit_amount` prices, such as 1000000 tokens or 3600 seconds: `amount` is `quantity`
+            × `unit_amount` ÷ `unit_quantity`."
           type: string
         amount:
           $ref: ../../type/v1/money.yaml#/components/schemas/Money
@@ -152,3 +226,449 @@ components:
       required:
         - items
         - pagination
+    UsageChargeBreakdownStatus:
+      description: |-
+        Settlement state of the usage slice: `unsettled` while awaiting settlement, `settled` once rated into a usage
+        charge, `invoiced` once included on a finalized invoice, and `unpriced` when no rate was effective at
+        `occurred_at`. At the response level, priced items aggregate in precedence order `unsettled`, then `settled`,
+        then `invoiced`, ignoring `unpriced` items unless every item is `unpriced`.
+      type: string
+      enum:
+        - unsettled
+        - settled
+        - invoiced
+        - unpriced
+    UsageChargeBreakdownRequest:
+      description:
+        One metered subscription item, the instant the usage occurred, and the measured quantities to break
+        down.
+      type: object
+      properties:
+        subscription_item_id:
+          type: string
+          format: uuid
+        occurred_at:
+          description: UTC timestamp at which the usage occurred.
+          type: string
+          format: date-time
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownInput"
+      required:
+        - subscription_item_id
+        - occurred_at
+        - items
+      additionalProperties: false
+    UsageChargeBreakdownInput:
+      description:
+        One measured usage entry on the subscription item. Give either `meter_id` or `meter_lookup_key`,
+        never both.
+      type: object
+      properties:
+        meter_id:
+          type: string
+          format: uuid
+        meter_lookup_key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        dimensions:
+          description: Dimension values matching every key declared on the meter.
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 128
+        resource_id:
+          description:
+            Optional resource identifier for resource-scoped metered usage. Omit or leave empty when
+            unscoped.
+          type: string
+          maxLength: 255
+        quantity:
+          description: Decimal string. Positive.
+          type: string
+          pattern: ^[0-9]{1,28}([.][0-9]{1,10})?$
+        duration_seconds:
+          description:
+            For a duration meter, how long the quantity was held (at most 31 days); the measured quantity is
+            `quantity` times this duration.
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 2678400
+      required:
+        - quantity
+      additionalProperties: false
+    UsageChargeBreakdownAmounts:
+      description:
+        Monetary waterfall for the usage slice. Fields are null when unpriced or while allowance coverage is
+        pending settlement.
+      type: object
+      properties:
+        list_amount:
+          description: Gross catalog amount for `gross` quantity before allowances, discounts, and tax.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        allowance_amount:
+          description: Amount offset by usage allowances (`list_amount` minus `subtotal`).
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        subtotal:
+          description: Rated amount after allowances, before discounts and tax.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        discount_amount:
+          description: Discount reduction applied before tax.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        tax_amount:
+          description: Tax attributed to this usage; zero until invoiced or when untaxed.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        total:
+          description: "`subtotal` minus `discount_amount` plus `tax_amount`."
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+      required:
+        - list_amount
+        - allowance_amount
+        - subtotal
+        - discount_amount
+        - tax_amount
+        - total
+      additionalProperties: false
+    UsageChargeBreakdownFunding:
+      description: Payment source attribution once invoiced and paid. Null until invoice payment settles.
+      type: object
+      properties:
+        credit_applied:
+          description: Portion settled by credit grants.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        balance_applied:
+          description: Portion settled from account balance.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        gateway_amount:
+          description: Portion collected via a payment gateway.
+          allOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        prorated:
+          description: True when payment sources were allocated proportionally across a mixed-funding invoice line.
+          type: boolean
+      required:
+        - credit_applied
+        - balance_applied
+        - gateway_amount
+        - prorated
+      additionalProperties: false
+    UsageChargeBreakdownPricing:
+      description: Pricing terms matched for the item at `occurred_at`. Null when `status` is `unpriced`.
+      type: object
+      properties:
+        price_id:
+          type: string
+          format: uuid
+        billing_scheme:
+          $ref: ./prices.yaml#/components/schemas/BillingScheme
+        unit_amount:
+          description:
+            Single unit price when one `per_unit` rate applies across the slice; null for tiered pricing or
+            when multiple rates apply.
+          oneOf:
+            - $ref: ../../type/v1/money.yaml#/components/schemas/Money
+            - type: "null"
+        unit_quantity:
+          description: Quantity that `unit_amount` prices; null with `unit_amount`.
+          type:
+            - string
+            - "null"
+        prorated:
+          description:
+            True when pricing was derived proportionally from tiered windows, standalone tiered evaluation,
+            or multiple rates.
+          type: boolean
+      required:
+        - price_id
+        - billing_scheme
+        - unit_amount
+        - unit_quantity
+        - prorated
+      additionalProperties: false
+    UsageChargeBreakdownQuantity:
+      description: Measured, allowance-covered, and billable quantities for the item.
+      type: object
+      properties:
+        gross:
+          description: Measured quantity before allowances.
+          type: string
+        deducted:
+          description: Quantity covered by allowances; null while unsettled with matching active allowances.
+          type:
+            - string
+            - "null"
+        billable:
+          description: Quantity charged (`gross` minus `deducted`); null when `deducted` is null.
+          type:
+            - string
+            - "null"
+        prorated:
+          description:
+            True when allowance coverage was allocated proportionally across a partially covered settlement
+            window.
+          type: boolean
+      required:
+        - gross
+        - deducted
+        - billable
+        - prorated
+      additionalProperties: false
+    UsageChargeBreakdownDiscount:
+      description: Account discount applied to the item.
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        coupon_id:
+          type: string
+          format: uuid
+        percent_off:
+          description: Percentage discount when known.
+          type:
+            - string
+            - "null"
+        amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+      required:
+        - id
+        - coupon_id
+        - percent_off
+        - amount
+      additionalProperties: false
+    UsageChargeBreakdownCharge:
+      description: Settled usage charge covering `occurred_at`.
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          description: Exclusive.
+          type: string
+          format: date-time
+      required:
+        - id
+        - window_start
+        - window_end
+      additionalProperties: false
+    UsageChargeBreakdownStatement:
+      description: Statement into which the settled usage charge was collected.
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: ./statements.yaml#/components/schemas/StatementStatus
+        type:
+          $ref: ./statements.yaml#/components/schemas/StatementType
+      required:
+        - id
+        - status
+        - type
+      additionalProperties: false
+    UsageChargeBreakdownInvoiceItem:
+      description: Invoice line into which the usage charge was billed.
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+      required:
+        - id
+      additionalProperties: false
+    UsageChargeBreakdownInvoice:
+      description: Invoice containing the billed usage line items.
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+        status:
+          $ref: ./invoices.yaml#/components/schemas/InvoiceStatus
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownInvoiceItem"
+      required:
+        - id
+        - number
+        - status
+        - items
+      additionalProperties: false
+    UsageChargeBreakdownItem:
+      description: Cost breakdown for one item of the request.
+      type: object
+      properties:
+        index:
+          description: Zero-based request item index.
+          type: integer
+          minimum: 0
+        meter:
+          $ref: ./openapi.yaml#/components/schemas/ObjectIdentity
+        unit:
+          type: string
+        dimensions:
+          type: object
+          additionalProperties:
+            type: string
+        resource_id:
+          description: Resource identifier when resource-scoped; omitted when unscoped.
+          type: string
+        status:
+          $ref: "#/components/schemas/UsageChargeBreakdownStatus"
+        pricing:
+          oneOf:
+            - $ref: "#/components/schemas/UsageChargeBreakdownPricing"
+            - type: "null"
+        quantity:
+          $ref: "#/components/schemas/UsageChargeBreakdownQuantity"
+        amounts:
+          $ref: "#/components/schemas/UsageChargeBreakdownAmounts"
+        discounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownDiscount"
+        funding:
+          oneOf:
+            - $ref: "#/components/schemas/UsageChargeBreakdownFunding"
+            - type: "null"
+        usage_charges:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownCharge"
+        statements:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownStatement"
+        invoices:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownInvoice"
+      required:
+        - index
+        - meter
+        - unit
+        - dimensions
+        - status
+        - pricing
+        - quantity
+        - amounts
+        - discounts
+        - funding
+        - usage_charges
+        - statements
+        - invoices
+      additionalProperties: false
+    UsageChargeBreakdown:
+      description: Cost breakdown for the requested metered usage slice, per item and in total.
+      type: object
+      properties:
+        billing_account_id:
+          type: integer
+          format: int64
+        subscription_id:
+          type: string
+          format: uuid
+        subscription_item_id:
+          type: string
+          format: uuid
+        occurred_at:
+          type: string
+          format: date-time
+        currency:
+          type: string
+        status:
+          $ref: "#/components/schemas/UsageChargeBreakdownStatus"
+        prorated:
+          description:
+            True when any item's pricing, allowance coverage, or payment source attribution was allocated
+            proportionally.
+          type: boolean
+        amounts:
+          $ref: "#/components/schemas/UsageChargeBreakdownAmounts"
+        funding:
+          oneOf:
+            - $ref: "#/components/schemas/UsageChargeBreakdownFunding"
+            - type: "null"
+        items:
+          description: One per request item, in request order.
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownItem"
+      required:
+        - billing_account_id
+        - subscription_id
+        - subscription_item_id
+        - occurred_at
+        - currency
+        - status
+        - prorated
+        - amounts
+        - funding
+        - items
+      additionalProperties: false
+    BatchUsageChargeBreakdownRequest:
+      description: Up to 100 metered usage slices to break down in one read-only snapshot, with at most 1000 measured entries across the batch.
+      type: object
+      properties:
+        requests:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/UsageChargeBreakdownRequest"
+      required:
+        - requests
+      additionalProperties: false
+    BatchUsageChargeBreakdownEntry:
+      description: Outcome for the corresponding entry in `requests`, in request order. Exactly one of `breakdown` or `error` is present.
+      type: object
+      properties:
+        index:
+          description: Zero-based index into `requests`.
+          type: integer
+          minimum: 0
+        breakdown:
+          $ref: "#/components/schemas/UsageChargeBreakdown"
+        error:
+          $ref: ../../type/v1/error.yaml#/components/schemas/Error
+      required:
+        - index
+      additionalProperties: false
+    BatchUsageChargeBreakdownResponse:
+      type: object
+      properties:
+        items:
+          description: One entry per request in `requests`, in request order, including per-entry errors.
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchUsageChargeBreakdownEntry"
+      required:
+        - items
+      additionalProperties: false
