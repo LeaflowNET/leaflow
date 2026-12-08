@@ -607,3 +607,135 @@ func TestCheckoutPayHeadless(t *testing.T) {
 		t.Fatalf("expected ExitUsage for --pay --order, got %d", code)
 	}
 }
+
+func TestDynamicPurchaseOneCommandPayAndBrowserDefault(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_TOKEN", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_CREDENTIAL_STORE", "file")
+	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.leaflow.test")
+
+	const (
+		sessionID = "22222222-2222-4222-8222-222222222222"
+		orderID   = "33333333-3333-4333-8333-333333333333"
+		invoiceID = "44444444-4444-4444-8444-444444444444"
+	)
+
+	var createCalls atomic.Int32
+	var confirmedBody map[string]any
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/enablement":
+			createCalls.Add(1)
+			if r.Header.Get("Authorization") != "Bearer scoped-token" {
+				t.Errorf("canopy auth=%q, want scoped-token", r.Header.Get("Authorization"))
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{
+				"enablement": {"status": "pending", "plan_id": "plan_canopy", "checkout_session_id": "` + sessionID + `", "order_id": null},
+				"checkout_session_id": "` + sessionID + `",
+				"order_id": null
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID:
+			if r.Header.Get("Authorization") != "Bearer account-token" {
+				t.Errorf("billing auth=%q, want account-token", r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"open","revision":1,"total":"12.0000000000","currency":"USD","order_id":null,"subscriptions":[]}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID:
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"open","revision":2,"total":"9.5000000000","currency":"USD","order_id":null,"subscriptions":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID+":confirm":
+			_ = json.NewDecoder(r.Body).Decode(&confirmedBody)
+			_, _ = w.Write([]byte(`{"checkout_session":{"id":"` + sessionID + `","status":"complete","order_id":"` + orderID + `"},"order":{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"paid"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Project = "proj-1"
+	cfg.EditContext("").Endpoints = map[string]string{
+		"canopy":  server.URL,
+		"billing": server.URL,
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore(cfg.CurrentName(), auth.StorageFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&auth.Credentials{
+		AccountToken: "account-token",
+		AccessToken:  "scoped-token",
+		ProjectID:    "proj-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+
+	// Sub-flag without --pay fails fast with ExitUsage before hitting the service.
+	if code := app.Run([]string{"canopy", "create-enablement", "--max-amount", "15"}); code != ExitUsage {
+		t.Fatalf("code=%d want ExitUsage; stderr=%s", code, stderr.String())
+	}
+	if createCalls.Load() != 0 {
+		t.Fatalf("expected 0 service calls on invalid payment flag usage, got %d", createCalls.Load())
+	}
+
+	// Default mode (no --pay): prints raw contract JSON and browser checkout_url notice on stderr.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"canopy", "create-enablement", "-o", "json"}); code != ExitOK {
+		t.Fatalf("browser default code=%d stderr=%s", code, stderr.String())
+	}
+	var browserOut map[string]any
+	if err := json.Unmarshal(out.Bytes(), &browserOut); err != nil {
+		t.Fatalf("invalid browser mode json: %v\n%s", err, out.String())
+	}
+	if _, hasPayment := browserOut["checkout_payment"]; hasPayment {
+		t.Fatalf("browser mode should not attach checkout_payment: %#v", browserOut)
+	}
+	wantURL := "https://console.leaflow.test/checkout?session=" + sessionID
+	if !strings.Contains(stderr.String(), wantURL) {
+		t.Fatalf("browser mode missing checkout URL notice %q:\n%s", wantURL, stderr.String())
+	}
+
+	// Guardrail failure after creation still reports open browser checkout URL on stderr.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"canopy", "create-enablement", "--pay", "--max-amount", "5", "--yes"}); code == ExitOK {
+		t.Fatalf("expected failure when total exceeds max-amount")
+	}
+	if !strings.Contains(stderr.String(), wantURL) {
+		t.Fatalf("failed --pay missing fallback browser URL %q:\n%s", wantURL, stderr.String())
+	}
+
+	// One-command unattended creation + atomic payment.
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"canopy", "create-enablement", "--pay", "--promotion", "SAVE10", "--auto-renew=true", "--max-amount", "10", "--yes", "-o", "json"}); code != ExitOK {
+		t.Fatalf("one-command --pay code=%d stderr=%s", code, stderr.String())
+	}
+	if confirmedBody["expected_amount"] != "9.5000000000" || confirmedBody["payment_behavior"] != "error_if_incomplete" {
+		t.Fatalf("unexpected confirm body: %#v", confirmedBody)
+	}
+	var paidOut map[string]any
+	if err := json.Unmarshal(out.Bytes(), &paidOut); err != nil {
+		t.Fatalf("invalid one-command json: %v\n%s", err, out.String())
+	}
+	if paidOut["order_id"] != orderID {
+		t.Fatalf("expected order_id=%s, got %#v", orderID, paidOut["order_id"])
+	}
+	payment, _ := paidOut["checkout_payment"].(map[string]any)
+	if payment["paid"] != true || payment["invoice_status"] != "paid" {
+		t.Fatalf("unexpected checkout_payment: %#v", payment)
+	}
+}

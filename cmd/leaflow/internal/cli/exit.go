@@ -138,6 +138,7 @@ func classify(err error) Failure {
 		errors.Is(err, output.ErrBadFieldPath),
 		errors.Is(err, mcp.ErrUnknownMode),
 		errors.Is(err, leaflow.ErrNoSuchService),
+		errors.Is(err, leaflow.ErrInvalidCheckoutOption),
 		errors.Is(err, builtin.ErrAddressNotLocal),
 		errors.Is(err, builtin.ErrInvalidCheckoutTarget):
 		return Failure{

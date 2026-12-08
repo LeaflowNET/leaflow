@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/spf13/cobra"
 
 	"github.com/LeaflowNET/leaflow/pkg/leaflow"
@@ -28,6 +31,127 @@ type Runtime struct {
 	Client     *transport.Client
 	Printer    *output.Printer
 	ConsoleURL string
+	Billing    func() (*leaflow.Client, error)
+}
+
+type checkoutFlags struct {
+	pay             bool
+	promotion       string
+	trialGrant      string
+	autoRenew       bool
+	expectedAmount  string
+	maxAmount       string
+	yes             bool
+	expireOnFailure bool
+	owned           map[string]bool
+}
+
+func (f *checkoutFlags) register(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	f.owned = map[string]bool{}
+	registerIfFree := func(name string, bind func()) {
+		if flags.Lookup(name) == nil {
+			bind()
+			f.owned[name] = true
+		}
+	}
+	registerIfFree("pay", func() {
+		flags.BoolVar(&f.pay, "pay", false, "confirm and pay the opened Checkout Session headlessly from account balance/credits")
+	})
+	registerIfFree("promotion", func() {
+		flags.StringVar(&f.promotion, "promotion", "", "promotion code to apply before confirming (with --pay)")
+	})
+	registerIfFree("trial-grant", func() {
+		flags.StringVar(&f.trialGrant, "trial-grant", "", "trial grant ID to apply before confirming (with --pay)")
+	})
+	registerIfFree("auto-renew", func() {
+		flags.BoolVar(&f.autoRenew, "auto-renew", false, "set auto-renewal before confirming (with --pay)")
+	})
+	registerIfFree("expected-amount", func() {
+		flags.StringVar(&f.expectedAmount, "expected-amount", "", "exact expected total amount to verify before confirming (with --pay)")
+	})
+	registerIfFree("max-amount", func() {
+		flags.StringVar(&f.maxAmount, "max-amount", "", "maximum allowed total amount before confirming (with --pay)")
+	})
+	registerIfFree("yes", func() {
+		flags.BoolVar(&f.yes, "yes", false, "confirm charging a non-zero total from account balance/credits (with --pay)")
+	})
+	registerIfFree("expire-on-failure", func() {
+		flags.BoolVar(&f.expireOnFailure, "expire-on-failure", false, "expire the open Checkout Session if headless payment fails (with --pay)")
+	})
+}
+
+func (f *checkoutFlags) validateUsage(cmd *cobra.Command, consoleURL string) error {
+	flags := cmd.Flags()
+	if !f.pay {
+		for _, name := range []string{"promotion", "trial-grant", "auto-renew", "expected-amount", "max-amount", "yes", "expire-on-failure"} {
+			if f.owned[name] && flags.Changed(name) {
+				return fmt.Errorf("%w: --%s requires --pay", leaflow.ErrInvalidCheckoutOption, name)
+			}
+		}
+		return nil
+	}
+	return f.payment(cmd, "", consoleURL).Validate()
+}
+
+func (f *checkoutFlags) payment(cmd *cobra.Command, sessionID, consoleURL string) leaflow.CheckoutPayment {
+	var setAutoRenew *bool
+	if f.owned["auto-renew"] && cmd.Flags().Changed("auto-renew") {
+		v := f.autoRenew
+		setAutoRenew = &v
+	}
+	return leaflow.CheckoutPayment{
+		SessionID:       sessionID,
+		PromotionCode:   strings.TrimSpace(f.promotion),
+		TrialGrantID:    strings.TrimSpace(f.trialGrant),
+		AutoRenew:       setAutoRenew,
+		ExpectedAmount:  strings.TrimSpace(f.expectedAmount),
+		MaxAmount:       strings.TrimSpace(f.maxAmount),
+		Yes:             f.yes,
+		ExpireOnFailure: f.expireOnFailure,
+		ConsoleURL:      consoleURL,
+	}
+}
+
+func canOpenCheckoutSession(op *spec.Operation) bool {
+	if op == nil || op.Service == "billing" || op.Method != http.MethodPost || op.Responses == nil {
+		return false
+	}
+	for status, ref := range op.Responses.Map() {
+		if !strings.HasPrefix(status, "2") || ref == nil || ref.Value == nil {
+			continue
+		}
+		media := ref.Value.Content.Get("application/json")
+		if media == nil || media.Schema == nil || media.Schema.Value == nil {
+			continue
+		}
+		if isCheckoutEnvelopeSchema(media.Schema.Value, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// isCheckoutEnvelopeSchema matches synchronous product purchase/change responses
+// ({checkout_session_id, order_id, <resource>}) without matching bare resources
+// returned by non-billing lifecycle operations such as start-instance or revert-volume.
+func isCheckoutEnvelopeSchema(schema *openapi3.Schema, depth int) bool {
+	if schema == nil || depth > 2 {
+		return false
+	}
+	_, hasSession := schema.Properties["checkout_session_id"]
+	_, hasOrder := schema.Properties["order_id"]
+	_, hasID := schema.Properties["id"]
+	_, hasStatus := schema.Properties["status"]
+	if hasSession && hasOrder && !hasID && !hasStatus {
+		return true
+	}
+	for _, sub := range schema.AllOf {
+		if sub != nil && isCheckoutEnvelopeSchema(sub.Value, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 func NewCommand(use string, op *spec.Operation, rt *Runtime) *cobra.Command {
@@ -47,6 +171,12 @@ func NewCommand(use string, op *spec.Operation, rt *Runtime) *cobra.Command {
 
 	binding.Register(cmd)
 
+	var pay *checkoutFlags
+	if canOpenCheckoutSession(op) {
+		pay = &checkoutFlags{}
+		pay.register(cmd)
+	}
+
 	// Filenames are never a valid id, and offering them is worse than offering
 	// nothing: it answers a question nobody asked. No candidates are suggested
 	// because the contract does not say where they would come from — deriving
@@ -57,13 +187,19 @@ func NewCommand(use string, op *spec.Operation, rt *Runtime) *cobra.Command {
 	}
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		return run(cmd, args, binding, rt)
+		return run(cmd, args, binding, rt, pay)
 	}
 
 	return cmd
 }
 
-func run(cmd *cobra.Command, args []string, binding *Binding, rt *Runtime) error {
+func run(cmd *cobra.Command, args []string, binding *Binding, rt *Runtime, pay *checkoutFlags) error {
+	if pay != nil {
+		if err := pay.validateUsage(cmd, rt.ConsoleURL); err != nil {
+			return err
+		}
+	}
+
 	path, query, header, body, err := binding.Values(cmd, args)
 	if err != nil {
 		return err
@@ -101,6 +237,44 @@ func run(cmd *cobra.Command, args []string, binding *Binding, rt *Runtime) error
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), "ok")
 
 		return err
+	}
+
+	if pay != nil && pay.pay {
+		if sessionID := leaflow.FindCheckoutSessionID(binding.Operation.Service, result); sessionID != "" {
+			if rt.Billing == nil {
+				return fmt.Errorf("billing client is not configured for --pay")
+			}
+			billingClient, billingErr := rt.Billing()
+			if billingErr != nil {
+				return billingErr
+			}
+			paymentOpts := pay.payment(cmd, sessionID, rt.ConsoleURL)
+			payment, payErr := billingClient.PayCheckoutSession(cmd.Context(), paymentOpts)
+			if payErr != nil {
+				if rt.Printer.Notice != nil && !paymentOpts.ExpireOnFailure {
+					checkoutURL := leaflow.CheckoutURL(rt.ConsoleURL, leaflow.CheckoutTarget{
+						SessionID:     sessionID,
+						PromotionCode: paymentOpts.PromotionCode,
+					})
+					fmt.Fprintf(rt.Printer.Notice, "checkout session %s remains open; complete in browser: %s\n", sessionID, checkoutURL)
+				}
+				return payErr
+			}
+			if fields, ok := result.(map[string]any); ok {
+				combined := maps.Clone(fields)
+				combined["checkout_payment"] = payment
+				if orderID, ok := payment["order_id"].(string); ok && orderID != "" {
+					if _, exists := combined["order_id"]; exists {
+						combined["order_id"] = orderID
+					}
+				}
+				result = combined
+			}
+			return rt.Printer.Print(result)
+		}
+		if rt.Printer.Notice != nil {
+			fmt.Fprintln(rt.Printer.Notice, "no open checkout session returned (no checkout required or session not yet open)")
+		}
 	}
 
 	if err := rt.Printer.Print(result); err != nil {

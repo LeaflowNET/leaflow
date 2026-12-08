@@ -22,6 +22,7 @@ import (
 	"github.com/LeaflowNET/leaflow/cmd/leaflow/internal/extension"
 	"github.com/LeaflowNET/leaflow/internal/auth"
 	"github.com/LeaflowNET/leaflow/internal/config"
+	"github.com/LeaflowNET/leaflow/pkg/leaflow"
 	"github.com/LeaflowNET/leaflow/pkg/output"
 	"github.com/LeaflowNET/leaflow/pkg/spec"
 	"github.com/LeaflowNET/leaflow/pkg/transport"
@@ -226,6 +227,14 @@ func (a *App) buildKernel(cmd *cobra.Command) error {
 	a.rt.Client = client
 	a.rt.Printer = printer
 	a.rt.ConsoleURL = cfg.Context().ConsoleURL
+	a.rt.Billing = func() (*leaflow.Client, error) {
+		return leaflow.New(leaflow.Options{
+			Services:    []string{"billing"},
+			Endpoints:   cfg.Context().Addresses(),
+			Credentials: tokens,
+			HTTP:        httpClient,
+		})
+	}
 
 	a.ext.Config = cfg
 	a.ext.Tokens = tokens

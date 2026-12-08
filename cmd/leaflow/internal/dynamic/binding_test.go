@@ -140,3 +140,67 @@ func TestCommandRoutesHeaderParametersToRequestHeaders(t *testing.T) {
 		t.Fatalf("expected query param limit=5, got %q", gotLimit)
 	}
 }
+
+func TestCheckoutFlagsRegisteredOnlyOnPurchaseOperations(t *testing.T) {
+	set, err := spec.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantPay := map[string]bool{
+		"canopy/create-enablement":                                true,
+		"mail/create-enablement":                                  true,
+		"okdata/create-enablement":                                true,
+		"fleet/create-subscription":                               true,
+		"fleet/change-subscription":                               true,
+		"membership/create-membership":                            true,
+		"membership/upgrade-membership":                           true,
+		"compute/create-instance":                                 true,
+		"compute/resize-instance":                                 true,
+		"compute/create-volume":                                   true,
+		"compute/resize-volume":                                   true,
+		"compute/retype-volume":                                   true,
+		"compute/create-volume-snapshot":                          true,
+		"compute/create-volume-backup":                            true,
+		"compute/create-private-image":                            true,
+		"compute/create-elastic-ip":                               true,
+		"compute/change-elastic-ip-bandwidth":                     true,
+		"compute/associate-virtual-private-cloud-ipv6-cidr-block": true,
+	}
+
+	mustNotHavePay := []string{
+		"compute/start-instance",
+		"compute/stop-instance",
+		"compute/reboot-instance",
+		"compute/list-instances",
+		"compute/attach-instance-volume",
+		"compute/revert-volume",
+		"compute/create-virtual-private-cloud",
+		"compute/change-elastic-ip-charge-type",
+		"fleet/cancel-subscription-change",
+		"billing/create-checkout-session",
+	}
+
+	rt := &Runtime{}
+	gotPay := map[string]bool{}
+	for _, svc := range set.Services() {
+		for _, op := range svc.Operations() {
+			cmd := NewCommand(op.ID, op, rt)
+			key := svc.Name + "/" + op.ID
+			if cmd.Flags().Lookup("pay") != nil {
+				gotPay[key] = true
+			}
+		}
+	}
+
+	for key := range wantPay {
+		if !gotPay[key] {
+			t.Errorf("expected --pay on purchase operation %s", key)
+		}
+	}
+	for _, key := range mustNotHavePay {
+		if gotPay[key] {
+			t.Errorf("unexpected --pay on non-purchase operation %s", key)
+		}
+	}
+}
