@@ -890,7 +890,7 @@ func TestProjectListAndUseSearchProjects(t *testing.T) {
 
 	var bodies []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "QUERY" || r.URL.Path != "/account/v1/projects" {
+		if r.Method != "QUERY" || r.URL.Path != "/api/v1/projects" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
