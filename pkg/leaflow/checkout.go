@@ -249,34 +249,9 @@ func isZeroDecimal(value string) bool {
 }
 
 func findProductCheckoutURL(consoleURL, service string, fields map[string]any) string {
-	// SWAS Purchase progresses asynchronously; checkout_session_id is only ready
-	// once state reaches checkout_open.
-	if service == "swas" {
-		if stringField(fields, "state") == "checkout_open" {
-			if sessionID := stringField(fields, "checkout_session_id"); sessionID != "" {
-				return CheckoutURL(consoleURL, CheckoutTarget{SessionID: sessionID})
-			}
-		}
-
-		return ""
+	if sessionID := FindCheckoutSessionID(service, fields); sessionID != "" {
+		return CheckoutURL(consoleURL, CheckoutTarget{SessionID: sessionID})
 	}
-
-	// Direct purchase response or pending resource: compute, fleet, membership,
-	// canopy, mail, okdata.
-	if sessionID := stringField(fields, "checkout_session_id"); sessionID != "" && stringField(fields, "order_id") == "" {
-		status := stringField(fields, "status")
-		if (status == "" || status == "pending") && stringField(fields, "failure_reason") == "" {
-			return CheckoutURL(consoleURL, CheckoutTarget{SessionID: sessionID})
-		}
-	}
-
-	// Fleet subscription pending plan change carries its own checkout_session_id.
-	if pending, ok := fields["pending_change"].(map[string]any); ok {
-		if sessionID := stringField(pending, "checkout_session_id"); sessionID != "" && stringField(pending, "order_id") == "" {
-			return CheckoutURL(consoleURL, CheckoutTarget{SessionID: sessionID})
-		}
-	}
-
 	return ""
 }
 

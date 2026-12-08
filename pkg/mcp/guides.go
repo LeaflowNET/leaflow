@@ -33,7 +33,7 @@ var guideCatalog = []guideSpec{
 		name:        "create-instances",
 		file:        "guides/create-instances.md",
 		title:       "Create Compute Instances (Fleet-First)",
-		description: "Choose the newest Fleet-capable public image, ensure outbound internet for Fleet enrollment, resolve prices, and use deferred web checkout.",
+		description: "Choose the newest Fleet-capable public image, ensure outbound internet for Fleet enrollment, resolve prices, and complete checkout.",
 		services:    []string{"compute"},
 		writeOnly:   true,
 		promptName:  "create-instance",
@@ -51,7 +51,7 @@ var guideCatalog = []guideSpec{
 			if region := strings.TrimSpace(args["region"]); region != "" {
 				fmt.Fprintf(&b, "\nRegion: %s", region)
 			}
-			b.WriteString("\nPrefer the newest on-sale Fleet-capable image unless a specific OS was requested, verify prices first, and create a deferred checkout session so I can complete payment via checkout_url.")
+			b.WriteString("\nPrefer the newest on-sale Fleet-capable image unless a specific OS was requested, verify prices first, and open a Checkout Session so I can complete payment via checkout_url.")
 			return b.String()
 		},
 	},
@@ -114,7 +114,7 @@ var guideCatalog = []guideSpec{
 		name:        "web-checkout",
 		file:        "guides/web-checkout.md",
 		title:       "Web Checkout & Purchasing",
-		description: "Price resources, create deferred checkout sessions, hand off Console checkout_url links for browser payment, and verify delivery.",
+		description: "Price resources, open Checkout Sessions, hand off Console checkout_url links for browser payment (or confirm headlessly with balance when requested), and verify delivery.",
 		services:    []string{"billing", "compute", "swas", "fleet", "membership", "canopy", "mail", "okdata"},
 		writeOnly:   true,
 		promptName:  "web-checkout",
@@ -123,7 +123,7 @@ var guideCatalog = []guideSpec{
 			{Name: "target", Description: "Resource, plan, or subscription to buy, upgrade, or renew", Required: true},
 		},
 		buildTask: func(args map[string]string) string {
-			return fmt.Sprintf("Help me price and prepare a deferred web checkout for %q following the guide above, then share the checkout_url so I can review and pay in the browser.", strings.TrimSpace(args["target"]))
+			return fmt.Sprintf("Help me price and prepare a Checkout Session for %q following the guide above, then share the checkout_url so I can review and pay in the browser.", strings.TrimSpace(args["target"]))
 		},
 	},
 	{

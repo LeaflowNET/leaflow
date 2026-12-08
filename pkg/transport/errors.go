@@ -66,6 +66,8 @@ func (e *APIError) Unwrap() []error {
 		return []error{ErrUnauthenticated}
 	case "NOT_A_MEMBER", "USER_SUSPENDED", "USER_BANNED":
 		return []error{ErrPermissionDenied}
+	case "BILLING_INSUFFICIENT_FUNDS":
+		return nil
 	}
 
 	switch e.Status {

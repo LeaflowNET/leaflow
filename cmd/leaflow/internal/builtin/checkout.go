@@ -19,9 +19,8 @@ var (
 	// nor an unambiguous single target, or passed an invalid polling or payment option.
 	ErrInvalidCheckoutTarget = errors.New("invalid checkout target")
 
-	// ErrCheckoutIncomplete means polling or headless payment ended because the session
-	// expired, failed guardrails, the order failed/was canceled, or the invoice was voided.
-	ErrCheckoutIncomplete = errors.New("checkout did not complete")
+	// ErrCheckoutIncomplete aliases leaflow.ErrCheckoutIncomplete so callers share one sentinel.
+	ErrCheckoutIncomplete = leaflow.ErrCheckoutIncomplete
 )
 
 func newCheckoutCommand(ext *extension.Context) *cobra.Command {
@@ -117,6 +116,11 @@ Headless balance checkout (--pay):
 			if sessionID == "" {
 				return fmt.Errorf("%w: --pay requires a <checkout-session-id> or --session", ErrInvalidCheckoutTarget)
 			}
+			for _, name := range []string{"wait", "return", "no-browser", "interval", "timeout"} {
+				if flags.Changed(name) {
+					return fmt.Errorf("%w: --%s cannot be combined with --pay", ErrInvalidCheckoutTarget, name)
+				}
+			}
 
 			var setAutoRenew *bool
 			if flags.Changed("auto-renew") {
@@ -137,7 +141,7 @@ Headless balance checkout (--pay):
 			}
 
 			if err := payment.Validate(); err != nil {
-				return fmt.Errorf("%w: %v", ErrInvalidCheckoutTarget, err)
+				return err
 			}
 
 			client, err := leaflow.New(leaflow.Options{
@@ -151,14 +155,16 @@ Headless balance checkout (--pay):
 
 			result, err := client.PayCheckoutSession(cmd.Context(), payment)
 			if err != nil {
-				if errors.Is(err, auth.ErrAccountTokenInCI) {
-					checkoutURL := leaflow.CheckoutURL(ext.Config.Context().ConsoleURL, leaflow.CheckoutTarget{SessionID: sessionID, PromotionCode: promotion})
-					return fmt.Errorf("%w; run `leaflow login --with-token` to pay headlessly, or open %s", err, checkoutURL)
-				}
 				return err
 			}
 
 			return ext.Printer.Print(result)
+		}
+
+		for _, name := range []string{"trial-grant", "auto-renew", "expected-amount", "max-amount", "yes", "expire-on-failure"} {
+			if flags.Changed(name) {
+				return fmt.Errorf("%w: --%s requires --pay", ErrInvalidCheckoutTarget, name)
+			}
 		}
 
 		if wait {

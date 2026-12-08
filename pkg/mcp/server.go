@@ -264,7 +264,7 @@ operation's schema.
 
 	if !s.client.ReadOnly() && s.hasCheckoutService() {
 		guidelines = append(guidelines,
-			`Web checkout: for purchases, upgrades and renewals, prefer checkout.mode = "deferred" (for swas, call create-purchase and poll get-purchase until state is checkout_open) so nothing is charged without user confirmation. Present the returned checkout_url for browser payment, then poll the resource or checkout session until delivery finishes.`,
+			`Checkout: product purchases, upgrades, and enablements take no checkout options and always open a Billing Checkout Session (for swas, call create-purchase and poll get-purchase until state is checkout_open). By default, present the returned checkout_url for browser payment so nothing is charged without human confirmation; only call billing/confirm-checkout-session with payment_behavior: "error_if_incomplete" when the user explicitly requests headless balance payment and an account session is active. Poll the resource or checkout session until delivery finishes.`,
 		)
 	}
 

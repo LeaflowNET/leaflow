@@ -28,10 +28,11 @@ import (
 // and --output is not known until after; commands read these fields when they
 // run, not when they are created.
 type Runtime struct {
-	Client     *transport.Client
-	Printer    *output.Printer
-	ConsoleURL string
-	Billing    func() (*leaflow.Client, error)
+	Client            *transport.Client
+	Printer           *output.Printer
+	ConsoleURL        string
+	Billing           func() (*leaflow.Client, error)
+	CheckAccountToken func(context.Context) error
 }
 
 type checkoutFlags struct {
@@ -46,8 +47,11 @@ type checkoutFlags struct {
 	owned           map[string]bool
 }
 
-func (f *checkoutFlags) register(cmd *cobra.Command) {
+func (f *checkoutFlags) register(cmd *cobra.Command) bool {
 	flags := cmd.Flags()
+	if flags.Lookup("pay") != nil {
+		return false
+	}
 	f.owned = map[string]bool{}
 	registerIfFree := func(name string, bind func()) {
 		if flags.Lookup(name) == nil {
@@ -79,6 +83,7 @@ func (f *checkoutFlags) register(cmd *cobra.Command) {
 	registerIfFree("expire-on-failure", func() {
 		flags.BoolVar(&f.expireOnFailure, "expire-on-failure", false, "expire the open Checkout Session if headless payment fails (with --pay)")
 	})
+	return true
 }
 
 func (f *checkoutFlags) validateUsage(cmd *cobra.Command, consoleURL string) error {
@@ -173,8 +178,10 @@ func NewCommand(use string, op *spec.Operation, rt *Runtime) *cobra.Command {
 
 	var pay *checkoutFlags
 	if canOpenCheckoutSession(op) {
-		pay = &checkoutFlags{}
-		pay.register(cmd)
+		candidate := &checkoutFlags{}
+		if candidate.register(cmd) {
+			pay = candidate
+		}
 	}
 
 	// Filenames are never a valid id, and offering them is worse than offering
@@ -194,9 +201,25 @@ func NewCommand(use string, op *spec.Operation, rt *Runtime) *cobra.Command {
 }
 
 func run(cmd *cobra.Command, args []string, binding *Binding, rt *Runtime, pay *checkoutFlags) error {
+	var billingClient *leaflow.Client
 	if pay != nil {
 		if err := pay.validateUsage(cmd, rt.ConsoleURL); err != nil {
 			return err
+		}
+		if pay.pay {
+			if rt.Billing == nil {
+				return fmt.Errorf("billing client is not configured for --pay")
+			}
+			var billingErr error
+			billingClient, billingErr = rt.Billing()
+			if billingErr != nil {
+				return billingErr
+			}
+			if rt.CheckAccountToken != nil {
+				if err := rt.CheckAccountToken(cmd.Context()); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
@@ -241,23 +264,9 @@ func run(cmd *cobra.Command, args []string, binding *Binding, rt *Runtime, pay *
 
 	if pay != nil && pay.pay {
 		if sessionID := leaflow.FindCheckoutSessionID(binding.Operation.Service, result); sessionID != "" {
-			if rt.Billing == nil {
-				return fmt.Errorf("billing client is not configured for --pay")
-			}
-			billingClient, billingErr := rt.Billing()
-			if billingErr != nil {
-				return billingErr
-			}
 			paymentOpts := pay.payment(cmd, sessionID, rt.ConsoleURL)
 			payment, payErr := billingClient.PayCheckoutSession(cmd.Context(), paymentOpts)
 			if payErr != nil {
-				if rt.Printer.Notice != nil && !paymentOpts.ExpireOnFailure {
-					checkoutURL := leaflow.CheckoutURL(rt.ConsoleURL, leaflow.CheckoutTarget{
-						SessionID:     sessionID,
-						PromotionCode: paymentOpts.PromotionCode,
-					})
-					fmt.Fprintf(rt.Printer.Notice, "checkout session %s remains open; complete in browser: %s\n", sessionID, checkoutURL)
-				}
 				return payErr
 			}
 			if fields, ok := result.(map[string]any); ok {

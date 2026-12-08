@@ -235,6 +235,10 @@ func (a *App) buildKernel(cmd *cobra.Command) error {
 			HTTP:        httpClient,
 		})
 	}
+	a.rt.CheckAccountToken = func(ctx context.Context) error {
+		_, err := tokens.Token(ctx, spec.AccountToken)
+		return err
+	}
 
 	a.ext.Config = cfg
 	a.ext.Tokens = tokens

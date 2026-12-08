@@ -107,6 +107,7 @@ func classify(err error) Failure {
 		return Failure{
 			Kind:     "auth",
 			Message:  err.Error(),
+			Hint:     "unset LEAFLOW_TOKEN and run `leaflow login --with-token` to pay headlessly",
 			ExitCode: ExitAuth,
 		}
 
@@ -199,6 +200,20 @@ func classifyAPI(err *transport.APIError) Failure {
 // command's data and a wrapper can pipe the two apart.
 func (a *App) report(err error, format output.Format) int {
 	failure := classify(err)
+
+	var payErr *leaflow.CheckoutPaymentError
+	if errors.As(err, &payErr) {
+		switch {
+		case payErr.Ambiguous && payErr.SessionID != "":
+			failure.Hint = fmt.Sprintf("payment outcome is unknown; check `leaflow billing get-checkout-session %s` before retrying", payErr.SessionID)
+		case !payErr.Expired && payErr.CheckoutURL != "":
+			if failure.Hint != "" {
+				failure.Hint += "; or open in browser: " + payErr.CheckoutURL
+			} else {
+				failure.Hint = "open in browser: " + payErr.CheckoutURL
+			}
+		}
+	}
 
 	var apiErr *transport.APIError
 	if failure.Hint == "" && errors.As(err, &apiErr) {

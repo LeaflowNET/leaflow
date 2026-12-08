@@ -176,6 +176,10 @@ func (s *Server) findErrorCheckoutURL(service, _ string, args map[string]any, er
 		return ""
 	}
 
+	if sessionID, ok := args["checkoutSessionId"].(string); ok && sessionID != "" {
+		return leaflow.CheckoutURL(s.consoleURL, leaflow.CheckoutTarget{SessionID: sessionID})
+	}
+
 	if invoiceID, ok := args["invoiceId"].(string); ok && invoiceID != "" {
 		return leaflow.CheckoutURL(s.consoleURL, leaflow.CheckoutTarget{InvoiceID: invoiceID})
 	}

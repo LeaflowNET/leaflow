@@ -510,8 +510,8 @@ func TestCheckoutPayHeadless(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID+":confirm":
 			_ = json.NewDecoder(r.Body).Decode(&confirmedBody)
 			if failConfirm {
-				w.WriteHeader(http.StatusPaymentRequired)
-				_, _ = w.Write([]byte(`{"error":{"code":402,"status":"FAILED_PRECONDITION","reason":"BILLING_INSUFFICIENT_FUNDS","message":"insufficient funds"}}`))
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"code":422,"status":"FAILED_PRECONDITION","reason":"BILLING_INSUFFICIENT_FUNDS","message":"insufficient funds"}}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"checkout_session":{"id":"` + sessionID + `","status":"complete","order_id":"` + orderID + `"},"order":{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"paid"}}}`))
@@ -587,24 +587,144 @@ func TestCheckoutPayHeadless(t *testing.T) {
 		t.Fatalf("zero-total pay code=%d stderr=%s", code, stderr.String())
 	}
 
-	// --expire-on-failure expires the open session when payment fails.
+	// --expire-on-failure expires the open session on definitive 422 insufficient funds (ExitAPI, not ExitValidation).
 	total = "12.5000000000"
 	failConfirm = true
 	expiredCalled = false
 	out.Reset()
 	stderr.Reset()
-	if code := app.Run([]string{"checkout", sessionID, "--pay", "--yes", "--expire-on-failure"}); code == ExitOK {
-		t.Fatalf("expected failure on insufficient funds")
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--yes", "--expire-on-failure"}); code != ExitAPI {
+		t.Fatalf("expected ExitAPI (7) on 422 insufficient funds, got %d stderr=%s", code, stderr.String())
 	}
 	if !expiredCalled {
 		t.Fatalf("expected expire-checkout-session to be called on --expire-on-failure")
 	}
 
-	// --pay with --order returns ExitUsage.
+	// Flag mutual-exclusion & strict decimal validation return ExitUsage.
+	for _, badArgs := range [][]string{
+		{"checkout", "--order", orderID, "--pay", "--yes"},
+		{"checkout", sessionID, "--pay", "--wait", "--yes"},
+		{"checkout", sessionID, "--max-amount", "10", "--yes"},
+		{"checkout", sessionID, "--pay", "--max-amount", "0x10", "--yes"},
+		{"checkout", sessionID, "--pay", "--max-amount", "1p100000", "--yes"},
+		{"checkout", sessionID, "--pay", "--max-amount", "-0", "--yes"},
+		{"checkout", sessionID, "--pay", "--expected-amount", "20", "--max-amount", "10", "--yes"},
+	} {
+		out.Reset()
+		stderr.Reset()
+		if code := app.Run(badArgs); code != ExitUsage {
+			t.Fatalf("args %v: got exit %d, want ExitUsage (%d); stderr=%s", badArgs, code, ExitUsage, stderr.String())
+		}
+	}
+}
+
+func TestCheckoutPayVerifiesCompletedSessionInvoiceAndAmbiguousExpireSafety(t *testing.T) {
+	t.Setenv("LEAFLOW_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"LEAFLOW_CONFIG", "LEAFLOW_CONTEXT", "LEAFLOW_CURRENT", "LEAFLOW_TOKEN", "LEAFLOW_PROJECT"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("LEAFLOW_CREDENTIAL_STORE", "file")
+	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.leaflow.test")
+
+	const (
+		sessionID = "22222222-2222-4222-8222-222222222222"
+		orderID   = "33333333-3333-4333-8333-333333333333"
+		invoiceID = "44444444-4444-4444-8444-444444444444"
+	)
+
+	sessionStatus := "complete"
+	invoiceStatus := "open"
+	confirm503 := false
+	expiredCalled := false
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID:
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"` + sessionStatus + `","revision":2,"total":"10.00","currency":"USD","order_id":"` + orderID + `","subscriptions":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orders/"+orderID:
+			_, _ = w.Write([]byte(`{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"` + invoiceStatus + `","total":"10.00","currency":"USD"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID+":confirm":
+			if confirm503 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":503,"message":"temporary unavailable"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"checkout_session":{"id":"` + sessionID + `","status":"complete","order_id":"` + orderID + `"},"order":{"id":"` + orderID + `","status":"pending","invoice_id":"` + invoiceID + `","invoice":{"id":"` + invoiceID + `","status":"paid"}}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/checkout-sessions/"+sessionID+":expire":
+			expiredCalled = true
+			_, _ = w.Write([]byte(`{"id":"` + sessionID + `","status":"expired","order_id":null,"subscriptions":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EditContext("").Endpoints = map[string]string{"billing": server.URL}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStore(cfg.CurrentName(), auth.StorageFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&auth.Credentials{AccountToken: "account-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, stderr bytes.Buffer
+	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
+
+	// Completed session with UNPAID invoice must fail and include ?order= checkout hint.
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--yes", "-o", "json"}); code == ExitOK {
+		t.Fatalf("expected failure when completed session invoice is still open; out=%s", out.String())
+	}
+	var errPayload struct {
+		Error Failure `json:"error"`
+	}
+	if err := json.Unmarshal(stderr.Bytes(), &errPayload); err != nil {
+		t.Fatalf("stderr must be pure JSON under -o json: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(errPayload.Error.Hint, "https://console.leaflow.test/checkout?order="+orderID) {
+		t.Fatalf("expected order checkout hint, got %q", errPayload.Error.Hint)
+	}
+
+	// Completed session with PAID invoice succeeds with normalized paid payload.
+	invoiceStatus = "paid"
 	out.Reset()
 	stderr.Reset()
-	if code := app.Run([]string{"checkout", "--order", orderID, "--pay", "--yes"}); code != ExitUsage {
-		t.Fatalf("expected ExitUsage for --pay --order, got %d", code)
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--max-amount", "10", "--yes", "-o", "json"}); code != ExitOK {
+		t.Fatalf("expected ok for already-paid completed session, got %d stderr=%s", code, stderr.String())
+	}
+	var paid map[string]any
+	if err := json.Unmarshal(out.Bytes(), &paid); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if paid["paid"] != true || paid["invoice_status"] != "paid" || paid["order_id"] != orderID {
+		t.Fatalf("unexpected paid result: %#v", paid)
+	}
+
+	// Ambiguous 503 on confirm must NOT call expire even with --expire-on-failure.
+	sessionStatus = "open"
+	confirm503 = true
+	expiredCalled = false
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"checkout", sessionID, "--pay", "--yes", "--expire-on-failure", "-o", "json"}); code == ExitOK {
+		t.Fatalf("expected error on 503 confirm")
+	}
+	if expiredCalled {
+		t.Fatalf("must not expire session on ambiguous 503 confirm failure")
+	}
+	if err := json.Unmarshal(stderr.Bytes(), &errPayload); err != nil {
+		t.Fatalf("stderr must be pure JSON on ambiguous failure: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(errPayload.Error.Hint, "get-checkout-session") {
+		t.Fatalf("expected ambiguous inspection hint, got %q", errPayload.Error.Hint)
 	}
 }
 
@@ -708,15 +828,34 @@ func TestDynamicPurchaseOneCommandPayAndBrowserDefault(t *testing.T) {
 		t.Fatalf("browser mode missing checkout URL notice %q:\n%s", wantURL, stderr.String())
 	}
 
-	// Guardrail failure after creation still reports open browser checkout URL on stderr.
+	// Guardrail failure after creation emits valid JSON error under -o json with fallback checkout_url hint.
 	out.Reset()
 	stderr.Reset()
-	if code := app.Run([]string{"canopy", "create-enablement", "--pay", "--max-amount", "5", "--yes"}); code == ExitOK {
+	if code := app.Run([]string{"canopy", "create-enablement", "--pay", "--max-amount", "5", "--yes", "-o", "json"}); code == ExitOK {
 		t.Fatalf("expected failure when total exceeds max-amount")
 	}
-	if !strings.Contains(stderr.String(), wantURL) {
-		t.Fatalf("failed --pay missing fallback browser URL %q:\n%s", wantURL, stderr.String())
+	var errJSON struct {
+		Error Failure `json:"error"`
 	}
+	if err := json.Unmarshal(stderr.Bytes(), &errJSON); err != nil {
+		t.Fatalf("stderr must be pure JSON under -o json: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(errJSON.Error.Hint, wantURL) {
+		t.Fatalf("failed --pay JSON error hint missing fallback browser URL %q: %+v", wantURL, errJSON.Error)
+	}
+
+	// Preflight check blocks CI LEAFLOW_TOKEN BEFORE creating a resource on canopy.
+	beforeCalls := createCalls.Load()
+	t.Setenv("LEAFLOW_TOKEN", "ci-scoped-only")
+	out.Reset()
+	stderr.Reset()
+	if code := app.Run([]string{"canopy", "create-enablement", "--pay", "--yes"}); code != ExitAuth {
+		t.Fatalf("expected ExitAuth for CI LEAFLOW_TOKEN with --pay, got %d stderr=%s", code, stderr.String())
+	}
+	if createCalls.Load() != beforeCalls {
+		t.Fatalf("expected preflight auth failure before calling canopy, got %d extra calls", createCalls.Load()-beforeCalls)
+	}
+	t.Setenv("LEAFLOW_TOKEN", "")
 
 	// One-command unattended creation + atomic payment.
 	out.Reset()

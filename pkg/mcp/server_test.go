@@ -64,7 +64,7 @@ func TestInstructionsMentionGuidanceAndNeverEmitLeaflowScheme(t *testing.T) {
 		"fleet/run-machine-command",
 		"secret_env",
 		"checkout_url",
-		"deferred",
+		"error_if_incomplete",
 		"dns/modify-record-set",
 		"okdata",
 		"https://console.leaflow.test",
