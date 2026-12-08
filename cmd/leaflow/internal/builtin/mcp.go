@@ -63,12 +63,14 @@ On stdin and stdout by default, which is how a local client starts one:
     }
   }
 
-Two hundred operations ship with this binary, and a client is sent every tool
-definition on every turn. So by default four tools are exposed — services,
-operations, operation-schema, call-operation — and the client walks the
-contracts through them. Pass --tools operations to get one tool per operation
-instead, which clients handle better but which is only sensible once --service
-has narrowed it to a service or two.
+Hundreds of operations ship with this binary, and a client is sent every tool
+definition on every turn. So by default five tools are exposed — list-services,
+list-operations, search-operations, get-operation-schema, call-operation — and
+the client walks the contracts through them. Operational playbooks are also
+exposed as native MCP resources (guide://leaflow/...) and workflow prompts.
+Pass --tools operations to get one tool per operation instead, which clients
+handle better but which is only sensible once --service has narrowed it to a
+service or two.
 
 Replies come back as XML: a closing tag says which thing ended, which is what
 survives being read out of the middle of a long reply.

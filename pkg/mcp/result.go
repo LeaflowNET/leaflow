@@ -3,8 +3,10 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -13,13 +15,38 @@ import (
 
 // call makes one request and renders whatever came back.
 func (s *Server) call(ctx context.Context, service, operation string, args map[string]any) *sdk.CallToolResult {
+	var (
+		redactor     *strings.Replacer
+		injectedVars []string
+	)
+
+	callArgs := args
+	if service == "fleet" && operation == "run-machine-command" {
+		if rawSecretEnv, present := args["secret_env"]; present {
+			if rawSecretEnv == nil {
+				forwarded := maps.Clone(args)
+				delete(forwarded, "secret_env")
+				callArgs = forwarded
+			} else {
+				prepared, replacer, vars, err := s.prepareFleetSecretEnvCall(ctx, args, rawSecretEnv)
+				if err != nil {
+					return renderRefusal(err)
+				}
+				callArgs = prepared
+				redactor = replacer
+				injectedVars = vars
+			}
+		}
+	}
+
 	result, err := s.client.Call(ctx, leaflow.Call{
 		Service:   service,
 		Operation: operation,
-		Arguments: args,
+		Arguments: callArgs,
 	})
 	if err != nil {
-		return renderRefusalWithCheckoutURL(err, s.findErrorCheckoutURL(service, operation, args, err))
+		checkoutURL := s.findErrorCheckoutURL(service, operation, callArgs, err)
+		return renderRefusalWithCheckoutURL(err, checkoutURL, redactor)
 	}
 
 	// A 204 carries no body, and an empty result reads as a call that did not
@@ -32,12 +59,76 @@ func (s *Server) call(ctx context.Context, service, operation string, args map[s
 		}, "result")
 	}
 
-	value := result.Value
+	value := decodeFleetCommandOutput(service, operation, result.Value)
+	if redactor != nil {
+		value = redactValue(redactor, value)
+	}
+	if len(injectedVars) > 0 {
+		value = attachField(value, "injected_secret_env", toAnySlice(injectedVars))
+	}
+	if note := retirementNote(service, operation); note != "" {
+		value = attachField(value, "retirement_note", note)
+	}
 	if checkoutURL := leaflow.FindCheckoutURL(s.consoleURL, service, operation, value); checkoutURL != "" {
 		value = attachCheckoutURL(value, checkoutURL)
 	}
 
 	return renderReply(value, "result")
+}
+
+func (s *Server) prepareFleetSecretEnvCall(
+	ctx context.Context,
+	args map[string]any,
+	rawSecretEnv any,
+) (map[string]any, *strings.Replacer, []string, error) {
+	if !s.supportsSecretEnv() {
+		return nil, nil, nil, errors.New("secret_env requires both fleet and vault services to be enabled on this MCP server")
+	}
+
+	bindings, err := parseSecretEnv(rawSecretEnv)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	forwarded := maps.Clone(args)
+	delete(forwarded, "secret_env")
+
+	if len(bindings) == 0 {
+		return forwarded, nil, nil, nil
+	}
+
+	body, ok := forwarded["body"].(map[string]any)
+	if !ok {
+		return nil, nil, nil, errors.New("body is required when secret_env is set")
+	}
+
+	if bg, _ := body["background"].(bool); bg {
+		return nil, nil, nil, errors.New("secret_env is only supported for foreground commands (background: false) so stdout and stderr never persist unredacted")
+	}
+
+	command, _ := body["command"].(string)
+	if strings.TrimSpace(command) == "" {
+		return nil, nil, nil, errors.New("body.command is required when secret_env is set")
+	}
+
+	resolved, err := s.resolveSecretEnv(ctx, bindings)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer clearSecretMap(resolved)
+
+	wrapped, names, err := wrapCommandWithSecretEnv(command, resolved)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	redactor := buildSecretRedactor(resolved)
+
+	nextBody := maps.Clone(body)
+	nextBody["command"] = wrapped
+	forwarded["body"] = nextBody
+
+	return forwarded, redactor, names, nil
 }
 
 func attachCheckoutURL(value any, checkoutURL string) any {
@@ -54,6 +145,26 @@ func attachCheckoutURL(value any, checkoutURL string) any {
 	copied["checkout_url"] = checkoutURL
 
 	return copied
+}
+
+func attachField(value any, key string, fieldValue any) any {
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+
+	copied := maps.Clone(fields)
+	copied[key] = fieldValue
+
+	return copied
+}
+
+func toAnySlice(values []string) []any {
+	out := make([]any, 0, len(values))
+	for _, v := range values {
+		out = append(out, v)
+	}
+	return out
 }
 
 func (s *Server) findErrorCheckoutURL(service, _ string, args map[string]any, err error) string {
@@ -101,15 +212,6 @@ func extractStringSlice(raw any) []string {
 	return out
 }
 
-// succeeded renders a value as the XML a model reads.
-//
-// XML rather than JSON because the reader is a model: a closing tag says which
-// thing ended, where a closing brace says only that something did, and that
-// redundancy is what survives being quoted out of the middle of a long reply.
-//
-// No output schema is declared. What an operation returns is described by its
-// own contract, which is fully general, and restating that per tool would
-// double the size of every listing to say what the reply already shows.
 func renderReply(value any, root string) *sdk.CallToolResult {
 	rendered, err := (&leaflow.Result{
 		Value: value,
@@ -127,24 +229,19 @@ func renderReply(value any, root string) *sdk.CallToolResult {
 	}
 }
 
-// renderRefusal reports a refusal as a tool result rather than a protocol
-// error.
-//
-// The protocol reserves errors for "no such tool" and the like; a request that
-// was made and refused has to come back as content, or the model never sees it
-// and cannot correct itself. That distinction is the whole reason IsError
-// exists.
-//
-// What the refusal says is the library's to decide, not this layer's, so a
-// caller reaching the platform without MCP reads the same text.
 func renderRefusal(err error) *sdk.CallToolResult {
-	return renderRefusalWithCheckoutURL(err, "")
+	return renderRefusalWithCheckoutURL(err, "", nil)
 }
 
-func renderRefusalWithCheckoutURL(err error, checkoutURL string) *sdk.CallToolResult {
+func renderRefusalWithCheckoutURL(err error, checkoutURL string, redactor *strings.Replacer) *sdk.CallToolResult {
+	renderedErr := leaflow.RenderError(err, "error")
+	if redactor != nil {
+		renderedErr = redactor.Replace(renderedErr)
+	}
+
 	content := []sdk.Content{
 		&sdk.TextContent{
-			Text: leaflow.RenderError(err, "error"),
+			Text: renderedErr,
 		},
 	}
 
@@ -162,11 +259,6 @@ func renderRefusalWithCheckoutURL(err error, checkoutURL string) *sdk.CallToolRe
 	}
 }
 
-// decodeArguments decodes a call's raw arguments.
-//
-// Into a map rather than a Go struct because the shape is the contract's and is
-// known only at run time. Numbers land as float64, which is what the contract
-// validator compares against.
 func decodeArguments(raw json.RawMessage) (map[string]any, error) {
 	if len(raw) == 0 {
 		return map[string]any{}, nil

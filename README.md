@@ -147,10 +147,19 @@ The same operations, served to an assistant:
 It acts as whoever ran `leaflow login`, in the project that context selects.
 It cannot sign in on its own.
 
-By default, the MCP server exposes a compact set of tools for discovering
-services and operations, inspecting their inputs, and making calls. To expose
-each operation as its own tool, use `--tools operations`; use `--service` to
-limit the available services.
+By default, the MCP server exposes five symmetric discovery and execution tools:
+`list-services`, `list-operations`, `search-operations`, `get-operation-schema`
+(single or batch), and `call-operation`. Operational playbooks (Fleet-first
+instance creation and commands, SSH login, Vault secrets without `leaflow://`,
+web checkout, DNS, and OKData) are served as native MCP resources
+(`guide://leaflow/...`) and prompts alongside concise server instructions.
+
+For `fleet/run-machine-command`, the MCP server also decodes Base64 UTF-8
+command output (`stdout`/`stderr`, and `data` on
+`fleet/read-machine-command-output`) and supports top-level `secret_env` to
+inject Project Vault secrets into foreground commands with automatic output
+redaction. To expose each operation as its own tool, use `--tools operations`;
+use `--service` to limit the available services.
 
 | | |
 | --- | --- |
