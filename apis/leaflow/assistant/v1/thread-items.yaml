@@ -18,8 +18,8 @@ paths:
         all of it. Messages are never cut.
 
         When the window reaches the end, `queued` holds the messages waiting for the assistant and
-        `streamCursor` is set: subscribe to `thread:{id}` on /api/v1/realtime from it to follow what is
-        written next.
+        `streamCursor` is set for resuming live EventBus updates (`assistant.thread.frame`) from this
+        point.
       operationId: list-thread-items
       tags:
         - Item
@@ -89,7 +89,7 @@ paths:
       description: |-
         An outline of the messages the person sent in this conversation, from the console or a chat
         app, oldest first: what a timeline needs to place and preview every message without reading
-        the transcript. Replies, tool calls and messages from subagents, tasks or other conversations
+        the transcript. Replies, tool calls and messages from subagents or other conversations
         are not included, nor are reverted messages or messages waiting in the queue.
 
         `index` is the message's position, from 1, and matches `messageIndex` on the transcript item.
@@ -114,8 +114,9 @@ paths:
       summary: Send a message
       description: |-
         Starts a turn and returns at once; a turn can run for tens of minutes and its progress arrives
-        on /api/v1/realtime. Sending while the assistant is working is allowed: the message is queued
-        and read at the next step of the running turn, and `queued` is true.
+        on account-level EventBus (`assistant.thread.frame`). Sending while the assistant is working is
+        allowed: the message is queued and read at the next step of the running turn, and `queued` is
+        true.
 
         Fails with 409 and code THREAD_ARCHIVED for an archived conversation.
       operationId: send-message
@@ -378,16 +379,11 @@ components:
         origin:
           description: |-
             Structured relational provenance for cross-delivered items (such as messages sent by a parent
-            conversation, subagent, project agent, personal companion AI, or task
-            notification). Omitted or null for ordinary in-conversation items.
+            conversation, subagent, schedule, trigger, channel, or mail). Omitted or null for ordinary
+            in-conversation items.
           anyOf:
             - $ref: "#/components/schemas/ItemOriginResource"
             - type: "null"
-        authorUserId:
-          description: The project member who sent a `user_message`. Null for other items.
-          type:
-            - string
-            - "null"
         modelId:
           description: The Canopy model that produced this item. Null for messages a person or another source sent.
           type:
@@ -441,7 +437,6 @@ components:
         - reverted
         - truncated
         - source
-        - authorUserId
         - modelId
         - durationMs
         - parts
@@ -514,31 +509,19 @@ components:
         type:
           description: |-
             `subagent` for a subagent or its parent conversation, `thread` for another conversation,
-            `agent` for a project agent, `group` for a group broadcast, `task` for a task, `channel` for a chat app,
-            or `plan` for a plan notification.
+            `schedule` for a schedule, `trigger` for an event trigger, `channel` for a chat app, or
+            `mail` for an email message.
           type: string
           enum:
             - subagent
             - thread
-            - agent
-            - task
             - schedule
             - trigger
             - channel
             - mail
-            - plan
-            - group
-            - webhook
-            - workflow
-            - form
         id:
-          description: The conversation, agent, group, task, channel or plan the message came from.
+          description: The conversation, schedule, trigger, channel or mail source the message came from.
           type: string
-        slug:
-          description: For `agent` sources or agent-owned subagents, the sending agent's slug.
-          type:
-            - string
-            - "null"
       required:
         - type
         - id
@@ -559,39 +542,19 @@ components:
       additionalProperties: false
     ItemOriginResource:
       description: |-
-        Relational provenance of a cross-delivered item. Private companion conversation coordinates
-        (`threadId`, `turnId`, `itemId`, `itemOrdinal`, `threadTitle`) are populated only when
-        `accessible` is true for the current viewer.
+        Relational provenance of a cross-delivered item. Coordinates (`threadId`, `turnId`, `itemId`,
+        `itemOrdinal`, `threadTitle`) are populated when `accessible` is true for the current viewer.
       type: object
       properties:
         type:
           type: string
           enum:
-            - companion
-            - agent
+            - thread
             - subagent
-            - task
             - schedule
             - trigger
             - channel
             - mail
-            - plan
-            - group
-            - webhook
-            - workflow
-            - form
-        agentId:
-          type:
-            - string
-            - "null"
-        agentSlug:
-          type:
-            - string
-            - "null"
-        agentName:
-          type:
-            - string
-            - "null"
         subagentName:
           type:
             - string
@@ -605,9 +568,7 @@ components:
             - string
             - "null"
         accessible:
-          description:
-            Whether the current viewer is permitted to open the origin conversation (`false` when sent from
-            another member's private companion AI).
+          description: Whether the current viewer is permitted to open the origin conversation.
           type: boolean
         threadId:
           type:
@@ -642,10 +603,6 @@ components:
           anyOf:
             - $ref: "#/components/schemas/OriginToolCallResource"
             - type: "null"
-        taskId:
-          type:
-            - string
-            - "null"
         scheduleId:
           type:
             - string
@@ -654,15 +611,6 @@ components:
           type:
             - string
             - "null"
-        planId:
-          type:
-            - string
-            - "null"
-        planRevision:
-          type:
-            - integer
-            - "null"
-          format: int64
         dispatchedAt:
           type:
             - string
@@ -670,9 +618,6 @@ components:
           format: date-time
       required:
         - type
-        - agentId
-        - agentSlug
-        - agentName
         - subagentName
         - userId
         - threadTitle
@@ -684,11 +629,8 @@ components:
         - itemOrdinal
         - itemType
         - toolCall
-        - taskId
         - scheduleId
         - triggerId
-        - planId
-        - planRevision
         - dispatchedAt
       additionalProperties: false
     ToolCallResource:
@@ -832,13 +774,6 @@ components:
           type: array
           items:
             $ref: ./files.yaml#/components/schemas/FileResource
-        plan:
-          description:
-            Actionable project plan created or updated by this tool call (`plan__create` / `plan__edit` /
-            `plan__exit`), if any.
-          anyOf:
-            - $ref: ./plans.yaml#/components/schemas/PlanResource
-            - type: "null"
       required:
         - namespace
         - tool
@@ -861,7 +796,6 @@ components:
         - commandMachineId
         - commandBackgrounded
         - contentFiles
-        - plan
       additionalProperties: false
     PartResource:
       type: object
@@ -876,8 +810,6 @@ components:
           enum:
             - text
             - file
-            - mention
-            - plan
         text:
           description: For `text` parts. Grows as the answer is written.
           type:
@@ -888,51 +820,11 @@ components:
           anyOf:
             - $ref: ./files.yaml#/components/schemas/FileResource
             - type: "null"
-        mention:
-          description: For `mention` parts. A project agent referenced inline.
-          anyOf:
-            - $ref: "#/components/schemas/MentionResource"
-            - type: "null"
-        plan:
-          description: For `plan` parts. An actionable project plan referenced inline.
-          anyOf:
-            - $ref: ./plans.yaml#/components/schemas/PlanRefResource
-            - type: "null"
       required:
         - id
         - type
         - text
         - file
-        - mention
-        - plan
-      additionalProperties: false
-    MentionResource:
-      type: object
-      properties:
-        type:
-          description: "`agent` for an individual resident agent or `group` for an agent group."
-          type: string
-          enum:
-            - agent
-            - group
-        agentId:
-          type:
-            - string
-            - "null"
-        groupId:
-          type:
-            - string
-            - "null"
-        slug:
-          type: string
-        name:
-          type: string
-      required:
-        - type
-        - agentId
-        - groupId
-        - slug
-        - name
       additionalProperties: false
     PresentationResource:
       description: Structured detail produced by a tool call, in addition to the one-line `detail`.
@@ -965,9 +857,19 @@ components:
         hostId:
           description: Identifier of the remote host running the session.
           type: string
+        projectId:
+          description: Optional project identifier owning the remote host running the session.
+          type:
+            - string
+            - "null"
         sessionId:
           description: Identifier of the remote session.
           type: string
+        user:
+          description: Optional delegated or target user identifier the session runs under.
+          type:
+            - string
+            - "null"
       required:
         - hostId
         - sessionId
@@ -1089,8 +991,8 @@ components:
             $ref: "#/components/schemas/ThreadItemResource"
         streamCursor:
           description: |-
-            Subscribe to the conversation on /api/v1/realtime from this cursor to receive what is
-            written after this window. Null unless the window reaches the end.
+            Resume cursor for live EventBus updates (`assistant.thread.frame`) written after this
+            window. Null unless the window reaches the end.
           type:
             - string
             - "null"
@@ -1125,7 +1027,6 @@ components:
 
         - `text` — the words, in `text`
         - `file` — a file uploaded earlier, by id in `fileId`
-        - `mention` — a project agent, by `agentId` or `slug`
         - `data-<name>` — context from the client, in `data`. The name is shown to the assistant so it
           can tell one block from another.
       type: object
@@ -1140,21 +1041,6 @@ components:
             - "null"
         fileId:
           description: The file must have been uploaded and not yet sent with another message.
-          type:
-            - string
-            - "null"
-        agentId:
-          description: For `mention` parts. Identifies the project agent by id.
-          type:
-            - string
-            - "null"
-        slug:
-          description: For `mention` parts. Identifies the project agent by slug without `@`.
-          type:
-            - string
-            - "null"
-        planId:
-          description: For `plan` parts. Identifies an actionable project plan by id or slug.
           type:
             - string
             - "null"
@@ -1341,6 +1227,11 @@ components:
       properties:
         commandId:
           type: string
+        projectId:
+          description: Project owning the Fleet machine hosting this command, if any.
+          type:
+            - string
+            - "null"
         machineId:
           type: string
         itemId:
@@ -1413,6 +1304,12 @@ components:
     StopThreadCommandRequestBody:
       type: object
       properties:
+        projectId:
+          description: Optional project owning the Fleet machine hosting this command.
+          type:
+            - string
+            - "null"
+          maxLength: 64
         machineId:
           type:
             - string

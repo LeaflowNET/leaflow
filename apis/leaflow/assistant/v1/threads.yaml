@@ -33,8 +33,8 @@ paths:
     query:
       summary: Search conversations
       description: |-
-        Lists the caller's conversations in this project with their state, progress and usage. The
-        criteria travel in the request body. Keep the same criteria when following `nextCursor`.
+        Lists the caller's conversations with their state, progress and usage. The criteria travel in
+        the request body. Keep the same criteria when following `nextCursor`.
 
         Subagents are conversations too. They are excluded unless `parentId` or `role` asks for them.
         `ids` reads a bounded batch, including subagents and archived conversations, and cannot be
@@ -60,25 +60,6 @@ paths:
                 $ref: "#/components/schemas/ThreadListResponseBody"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/threads/companion:
-    get:
-      summary: Get the personal companion conversation
-      description: |-
-        Returns (lazily provisioning on first access) the caller's single permanent, undeletable personal
-        companion conversation ("随行助手") in this project. Legacy personal conversations are archived
-        read-only and can be recalled on demand from the companion conversation via `thread__search` / `thread__read`.
-      operationId: get-companion-thread
-      tags:
-        - Thread
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ThreadResource"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/threads/{thread}:
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/ThreadId
@@ -86,7 +67,7 @@ paths:
       summary: Get a conversation
       description: |-
         The conversation's state: model, reasoning effort, approval mode, what it is doing now, its
-        plan, what it is waiting for, context usage and token usage. The transcript is read separately
+        steps, what it is waiting for, context usage and token usage. The transcript is read separately
         from /items.
       operationId: get-thread
       tags:
@@ -156,7 +137,7 @@ paths:
         running; stop them through their own conversations.
 
         Succeeds when nothing is running, because pressing stop races with the turn finishing on its
-        own. Available while the project is suspended or being cleaned up.
+        own.
       operationId: interrupt-thread
       tags:
         - Thread
@@ -260,26 +241,44 @@ paths:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 components:
   schemas:
+    StepStatus:
+      type: string
+      enum:
+        - pending
+        - in_progress
+        - completed
+        - skipped
+    StepResource:
+      description: Read-only execution step maintained by the assistant inside a conversation.
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        activeForm:
+          description:
+            Present-participle label while in progress (e.g. "Migrating database"). Empty falls back to
+            `title`.
+          type: string
+        status:
+          $ref: "#/components/schemas/StepStatus"
+      required:
+        - id
+        - title
+        - activeForm
+        - status
+      additionalProperties: false
     ThreadResource:
       description: |-
-        A conversation with an agent. The main conversation and its subagents have the same shape;
+        A conversation with the assistant. The main conversation and its subagents have the same shape;
         `role` tells them apart.
       type: object
       properties:
         id:
           type: string
-        isCompanion:
-          description:
-            True when this is the caller's sole permanent personal companion conversation ("随行助手") in this
-            project.
-          type: boolean
-        agentId:
-          description: The project agent this conversation belongs to. Null for personal conversations.
-          type:
-            - string
-            - "null"
         role:
-          description: "`main` for a conversation with a person, `subagent` for one started by another agent."
+          description: "`main` for a conversation with a person, `subagent` for one started by another thread."
           type: string
           enum:
             - main
@@ -299,6 +298,18 @@ components:
           type:
             - string
             - "null"
+        spaceId:
+          description: The space that holds this conversation. Null for subagents, which are not filed.
+          type:
+            - string
+            - "null"
+        orderVersion:
+          description:
+            The version of this conversation's place in its space. Pass it as `expectedVersion` when moving
+            it.
+          type: integer
+          format: int64
+          minimum: 0
         modelId:
           description: The Canopy model the next model request uses.
           type: string
@@ -307,8 +318,6 @@ components:
           anyOf:
             - $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
             - type: "null"
-        mode:
-          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         status:
@@ -324,7 +333,7 @@ components:
             - string
             - "null"
         taskSummary:
-          description: Live progress over active execution steps or assigned tasks in this conversation.
+          description: Live progress over active execution steps in this conversation.
           $ref: "#/components/schemas/ThreadTaskSummaryResource"
         steps:
           description:
@@ -332,7 +341,7 @@ components:
             conversation.
           type: array
           items:
-            $ref: ./tasks.yaml#/components/schemas/StepResource
+            $ref: "#/components/schemas/StepResource"
         pendingAction:
           description: What this conversation is waiting for from a person. It may belong to one of its subagents.
           anyOf:
@@ -369,15 +378,14 @@ components:
           format: date-time
       required:
         - id
-        - isCompanion
-        - agentId
         - role
         - parentId
         - subagentName
         - title
+        - spaceId
+        - orderVersion
         - modelId
         - reasoningEffort
-        - mode
         - approvalMode
         - status
         - activity
@@ -412,7 +420,7 @@ components:
           minimum: 0
         activeTitle:
           description:
-            Present-participle or title of the current `in_progress` step or task in this conversation. Null
+            Present-participle or title of the current `in_progress` step in this conversation. Null
             when none is active.
           type:
             - string
@@ -565,6 +573,10 @@ components:
           type: string
           minLength: 1
           maxLength: 255
+        spaceId:
+          description: The space to file it in. Omit for the inbox.
+          type: string
+          maxLength: 64
         modelId:
           description: Omit to use the caller's default model.
           type: string
@@ -573,8 +585,6 @@ components:
         reasoningEffort:
           description: Omit to use the caller's default effort, or medium.
           $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
-        mode:
-          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         message:
@@ -606,8 +616,8 @@ components:
           uniqueItems: true
           items:
             type: string
-        agentId:
-          description: Only conversations belonging to this project agent.
+        spaceId:
+          description: Only conversations in this space.
           type: string
           maxLength: 64
         parentId:
@@ -640,11 +650,13 @@ components:
         sort:
           description: |-
             `attention` puts conversations that need action first, then running ones, then the most
-            recent. `recent` orders by last activity.
+            recent. `recent` orders by last activity. `manual` is the order inside a space and requires
+            spaceId.
           type: string
           enum:
             - attention
             - recent
+            - manual
           default: attention
         cursor:
           type: string
@@ -728,8 +740,6 @@ components:
           anyOf:
             - $ref: ./openapi.yaml#/components/schemas/ReasoningEffort
             - type: "null"
-        mode:
-          $ref: ./openapi.yaml#/components/schemas/CollaborationMode
         approvalMode:
           $ref: ./openapi.yaml#/components/schemas/ApprovalMode
         archived:

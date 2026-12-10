@@ -1,0 +1,295 @@
+paths:
+  /api/v1/spaces:
+    get:
+      summary: List spaces
+      description: |-
+        The caller's spaces in their own order, inbox first. Every conversation is in exactly one
+        space; the inbox holds the ones nobody filed. Not paginated: the number of spaces is capped
+        and all of them come back at once.
+      operationId: list-spaces
+      tags:
+        - Space
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a space
+      description: |-
+        A space groups conversations on the board and can isolate memories from the rest of the
+        account. When `memoryScope` is omitted it defaults to `shared`. New spaces go after the
+        existing ones.
+
+        Names are unique among the caller's spaces; a duplicate fails with 409 and code SPACE_EXISTS.
+      operationId: create-space
+      tags:
+        - Space
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSpaceRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/spaces/{space}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/SpaceId
+    get:
+      summary: Get a space
+      description: Its conversations are read with search-threads and `spaceId`.
+      operationId: get-space
+      tags:
+        - Space
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a space
+      description: |-
+        Renames the space, changes its `memoryScope`, or both. Omitted fields stay as they are.
+        Names are unique among the caller's spaces; a duplicate fails with 409 and code
+        SPACE_EXISTS. The inbox is read-only and fails with 409 and code INBOX_READ_ONLY.
+      operationId: update-space
+      tags:
+        - Space
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSpaceRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a space
+      description: |-
+        The conversations inside are not deleted; they move to the end of the inbox. Any isolated
+        memories belonging to the space are removed. The inbox cannot be deleted and fails with 409
+        and code INBOX_READ_ONLY. Deleting a space that is already gone succeeds.
+      operationId: delete-space
+      tags:
+        - Space
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/spaces/{space}:move:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/SpaceId
+    post:
+      summary: Reorder a space
+      description: |-
+        Places the space before `beforeSpaceId`, or last when it is null. The inbox stays first.
+        Fails with 409 and code ORDER_CHANGED when `expectedVersion` is stale; read the spaces again
+        and retry.
+      operationId: move-space
+      tags:
+        - Space
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveSpaceRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/spaces/{space}/threads/{thread}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/SpaceId
+      - $ref: ./openapi.yaml#/components/parameters/ThreadId
+    put:
+      summary: Place a conversation in a space
+      description: |-
+        Puts the conversation into this space at the given position, moving it out of the space it
+        was in. Give `beforeThreadId` or `afterThreadId` to place it next to a conversation of this
+        space; with neither it goes last. Moving does not change the conversation's activity time.
+
+        Subagents are not filed and fail with 409 and code SUBAGENT_NOT_FILED. Fails with 409 and code
+        ORDER_CHANGED when `expectedVersion` is stale.
+      operationId: place-thread
+      tags:
+        - Space
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceThreadRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./threads.yaml#/components/schemas/ThreadResource
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    SpaceMemoryScope:
+      description: |-
+        Controls which memories conversations in this space read and write. `shared` uses account
+        shared memories; `isolated` uses space-local memories without inheriting account memories.
+        The inbox is always `shared`.
+      type: string
+      enum:
+        - shared
+        - isolated
+    SpaceResource:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          description: "`inbox` holds the conversations nobody filed. Each account has one."
+          type: string
+          enum:
+            - inbox
+            - custom
+        name:
+          type: string
+        memoryScope:
+          $ref: "#/components/schemas/SpaceMemoryScope"
+        counts:
+          $ref: "#/components/schemas/SpaceCountsResource"
+        orderVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - type
+        - name
+        - memoryScope
+        - counts
+        - orderVersion
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    SpaceCountsResource:
+      description: Unarchived conversations in the space.
+      type: object
+      properties:
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        needsAction:
+          type: integer
+          format: int64
+          minimum: 0
+        running:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - total
+        - needsAction
+        - running
+      additionalProperties: false
+    SpaceListResponseBody:
+      type: object
+      properties:
+        spaces:
+          type: array
+          items:
+            $ref: "#/components/schemas/SpaceResource"
+      required:
+        - spaces
+      additionalProperties: false
+    CreateSpaceRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        memoryScope:
+          $ref: "#/components/schemas/SpaceMemoryScope"
+      required:
+        - name
+      additionalProperties: false
+    UpdateSpaceRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        memoryScope:
+          $ref: "#/components/schemas/SpaceMemoryScope"
+      additionalProperties: false
+    MoveSpaceRequestBody:
+      type: object
+      properties:
+        beforeSpaceId:
+          type:
+            - string
+            - "null"
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - beforeSpaceId
+        - expectedVersion
+      additionalProperties: false
+    PlaceThreadRequestBody:
+      type: object
+      properties:
+        beforeThreadId:
+          type:
+            - string
+            - "null"
+        afterThreadId:
+          type:
+            - string
+            - "null"
+        expectedVersion:
+          description: The conversation's `orderVersion`.
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+        - expectedVersion
+      additionalProperties: false
