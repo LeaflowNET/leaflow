@@ -255,9 +255,9 @@ operation's schema.
 	}
 
 	if s.hasService("vault") {
-		vaultRule := fmt.Sprintf("Vault & passwords: never ask the user to paste passwords, API keys, private keys, or 2FA seeds/QR codes into chat; direct them to %s (Project Settings -> Vault) or local `leaflow vault create-*`. Prefer zero-decrypt vault/list-secrets, vault/lookup-secret, vault/get-*, and vault/generate-login-totp, and do not call vault/reveal-* unless explicitly asked.", s.consoleURL)
+		vaultRule := fmt.Sprintf("Vault & passwords: never ask the user to paste passwords, API keys, private keys, or 2FA seeds/QR codes into chat; direct them to %s (Project Settings -> Vault) or local `leaflow vault create-*`. Prefer zero-decrypt vault/list-secrets, vault/get-secret, vault/get-*, and vault/generate-login-totp, and do not call vault/reveal-* unless explicitly asked.", s.consoleURL)
 		if s.supportsSecretEnv() {
-			vaultRule += " To use Vault secrets on a Fleet machine without exposing plaintext to model context, pass top-level secret_env ({\"ENV\": \"<slug>#<field>\"}) on foreground fleet/run-machine-command calls (auto-redacted)."
+			vaultRule += " To use Vault secrets on a Fleet machine without exposing plaintext to model context, pass top-level secret_env ({\"ENV\": \"<secret_id>#<field>\"}) on foreground fleet/run-machine-command calls (auto-redacted)."
 		}
 		guidelines = append(guidelines, vaultRule)
 	}

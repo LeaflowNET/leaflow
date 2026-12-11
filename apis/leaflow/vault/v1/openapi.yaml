@@ -18,14 +18,16 @@ info:
       `/api/v1/api-keys`, `/api/v1/kv-secrets`, `/api/v1/ssh-keys`, `/api/v1/tls-certificates`,
       `/api/v1/docker-registries`, `/api/v1/secure-notes`) with exact request validation and public
       metadata fields.
-    - Every secret is identified by its `slug`, the only identifier this API exposes.
-      `GET /api/v1/secrets` and `GET /api/v1/secrets:lookup` search and resolve secrets across
+    - Every secret is identified by its server-assigned UUID `id`.
+      `GET /api/v1/secrets` and `GET /api/v1/secrets/{secretId}` search and inspect secrets across
       every type at once.
     - Public halves — such as SSH public keys, PEM certificate chains, certificate SANs and expiry
       timestamps, registry server addresses, usernames, and KV field names — are included directly
       on resource responses. Private keys, passwords, tokens, TOTP seeds, and note contents are
       never included on listings or metadata reads.
-    - `vault:secret.use` permits platform injection and live TOTP code computation
+    - `vault:secret.create` permits creating new secrets in the project; `vault:secret.manage`
+      permits updating, rotating, sealing, and deleting existing secrets. `vault:secret.use`
+      permits platform injection and live TOTP code computation
       (`POST /api/v1/logins/{secretId}:generateTotp`). `vault:secret.reveal` permits human members
       to read stored secret material through `:reveal` while `revealable` is `true`. Service
       accounts cannot call `:reveal`, and sealing (`revealable: false`) is irreversible.
@@ -40,7 +42,7 @@ security:
   - bearerAuth: []
 tags:
   - name: Secrets
-    description: Unified cross-type search, slug lookup, and deletion
+    description: Unified cross-type search, metadata lookup, and deletion
   - name: Logins
     description: Account logins with optional RFC 6238 TOTP two-factor seeds
   - name: Basic Auths
@@ -86,22 +88,14 @@ paths:
                 $ref: "#/components/schemas/SecretSummaryListResponse"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/secrets:lookup:
+  /api/v1/secrets/{secretId}:
     get:
-      summary: Look up any secret by slug
-      operationId: lookup-secret
+      summary: Get a secret summary of any type
+      operationId: get-secret
       tags:
         - Secrets
       parameters:
-        - name: slug
-          in: query
-          required: true
-          description: Slug of the secret.
-          schema:
-            type: string
-            minLength: 1
-            maxLength: 64
-            pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+        - $ref: "#/components/parameters/SecretId"
       responses:
         "200":
           description: OK
@@ -111,7 +105,6 @@ paths:
                 $ref: "#/components/schemas/SecretSummaryResource"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/secrets/{secretId}:
     delete:
       summary: Delete a secret of any type
       operationId: delete-secret
@@ -1037,18 +1030,16 @@ components:
       name: secretId
       in: path
       required: true
-      description: Slug of the secret.
+      description: Secret identifier.
       schema:
         type: string
-        minLength: 1
-        maxLength: 64
-        pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+        format: uuid
     Query:
       name: q
       in: query
       required: false
       description:
-        Keyword search over slug, name, public locator fields (domains, URIs, server, username, fingerprint,
+        Keyword search over name, public locator fields (domains, URIs, server, username, fingerprint,
         field keys), tags, and description.
       schema:
         type: string
@@ -1097,11 +1088,12 @@ components:
         - active
         - disabled
     SecretSummaryResource:
-      description: Cross-type summary returned by unified search and lookup.
+      description: Cross-type summary returned by unified search and get.
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -1160,7 +1152,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - type
@@ -1209,8 +1201,9 @@ components:
     LoginSecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -1268,7 +1261,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -1315,11 +1308,6 @@ components:
     CreateLoginRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -1380,7 +1368,6 @@ components:
             maxLength: 16384
       required:
         - name
-        - slug
       additionalProperties: false
     UpdateLoginRequest:
       type: object
@@ -1449,8 +1436,9 @@ components:
     RevealLoginResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -1470,7 +1458,7 @@ components:
           additionalProperties:
             type: string
       required:
-        - slug
+        - id
         - version
         - username
         - password
@@ -1503,8 +1491,9 @@ components:
     BasicAuthSecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -1552,7 +1541,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -1596,11 +1585,6 @@ components:
     CreateBasicAuthRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -1647,7 +1631,6 @@ components:
           maxLength: 16384
       required:
         - name
-        - slug
         - username
         - password
       additionalProperties: false
@@ -1703,8 +1686,9 @@ components:
     RevealBasicAuthResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -1714,7 +1698,7 @@ components:
         password:
           type: string
       required:
-        - slug
+        - id
         - version
         - username
         - password
@@ -1724,8 +1708,9 @@ components:
     ApiKeySecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -1779,7 +1764,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -1825,11 +1810,6 @@ components:
     CreateApiKeyRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -1879,7 +1859,6 @@ components:
             maxLength: 32768
       required:
         - name
-        - slug
       additionalProperties: false
     UpdateApiKeyRequest:
       type: object
@@ -1936,8 +1915,9 @@ components:
     RevealApiKeyResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -1951,7 +1931,7 @@ components:
           additionalProperties:
             type: string
       required:
-        - slug
+        - id
         - version
         - provider
         - token
@@ -1962,8 +1942,9 @@ components:
     KvSecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -2013,7 +1994,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -2057,11 +2038,6 @@ components:
     CreateKvSecretRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -2106,7 +2082,6 @@ components:
             maxLength: 32768
       required:
         - name
-        - slug
         - data
       additionalProperties: false
     UpdateKvSecretRequest:
@@ -2159,8 +2134,9 @@ components:
     RevealKvSecretResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -2170,7 +2146,7 @@ components:
           additionalProperties:
             type: string
       required:
-        - slug
+        - id
         - version
         - data
       additionalProperties: false
@@ -2179,8 +2155,9 @@ components:
     SshKeySecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -2234,7 +2211,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -2281,11 +2258,6 @@ components:
     CreateSshKeyRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -2332,7 +2304,6 @@ components:
           maxLength: 4096
       required:
         - name
-        - slug
         - private_key
       additionalProperties: false
     UpdateSshKeyRequest:
@@ -2386,8 +2357,9 @@ components:
     RevealSshKeyResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -2399,7 +2371,7 @@ components:
         passphrase:
           type: string
       required:
-        - slug
+        - id
         - version
         - public_key
         - private_key
@@ -2410,8 +2382,9 @@ components:
     TlsCertificateSecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -2482,7 +2455,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -2535,11 +2508,6 @@ components:
     CreateTlsCertificateRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -2591,7 +2559,6 @@ components:
           maxLength: 65536
       required:
         - name
-        - slug
         - certificate
         - private_key
       additionalProperties: false
@@ -2650,8 +2617,9 @@ components:
     RevealTlsCertificateResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -2663,7 +2631,7 @@ components:
         private_key:
           type: string
       required:
-        - slug
+        - id
         - version
         - certificate
         - ca_certificate
@@ -2674,8 +2642,9 @@ components:
     DockerRegistrySecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -2727,7 +2696,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -2773,11 +2742,6 @@ components:
     CreateDockerRegistryRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -2831,7 +2795,6 @@ components:
           maxLength: 320
       required:
         - name
-        - slug
         - server
         - username
         - password
@@ -2895,8 +2858,9 @@ components:
     RevealDockerRegistryResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -2913,7 +2877,7 @@ components:
           description: Standard `.dockerconfigjson` document ready for container runtime or Kubernetes consumption.
           type: string
       required:
-        - slug
+        - id
         - version
         - server
         - username
@@ -2926,8 +2890,9 @@ components:
     SecureNoteSecretResource:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         name:
           type: string
         description:
@@ -2977,7 +2942,7 @@ components:
           type: string
           format: date-time
       required:
-        - slug
+        - id
         - name
         - description
         - status
@@ -3021,11 +2986,6 @@ components:
     CreateSecureNoteRequest:
       type: object
       properties:
-        slug:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
         name:
           type: string
           minLength: 1
@@ -3068,7 +3028,6 @@ components:
           maxLength: 65536
       required:
         - name
-        - slug
         - content
       additionalProperties: false
     UpdateSecureNoteRequest:
@@ -3119,8 +3078,9 @@ components:
     RevealSecureNoteResponse:
       type: object
       properties:
-        slug:
+        id:
           type: string
+          format: uuid
         version:
           type: integer
           format: int64
@@ -3128,7 +3088,7 @@ components:
         content:
           type: string
       required:
-        - slug
+        - id
         - version
         - content
       additionalProperties: false

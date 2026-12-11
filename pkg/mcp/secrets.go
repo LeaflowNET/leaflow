@@ -27,7 +27,10 @@ const (
 	minMultilineLineBytes  = 12
 )
 
-var envVarPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	envVarPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	uuidPattern   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+)
 
 // blockedEnvVars stops secret_env from overwriting loader, PATH, or shell startup hooks.
 var blockedEnvVars = map[string]struct{}{
@@ -64,9 +67,9 @@ var revealOpBySecretType = map[string]string{
 }
 
 type secretBinding struct {
-	envName   string
-	secretRef string
-	field     string
+	envName  string
+	secretID string
+	field    string
 }
 
 func (s *Server) supportsSecretEnv() bool {
@@ -89,7 +92,7 @@ func (s *Server) operationSchema(op *leaflow.Operation) map[string]any {
 	nextProps["secret_env"] = map[string]any{
 		"type": "object",
 		"description": "Optional map of POSIX environment variable names to Vault secret references " +
-			"(\"<slug>#<field>\", or \"<slug>\" for single-value secrets such as api_key, ssh_key, or secure_note). " +
+			"(\"<secret_id>#<field>\", or \"<secret_id>\" for single-value secrets such as api_key, ssh_key, or secure_note). " +
 			"Resolved locally from Vault inside this MCP server, exported with POSIX single-quoting before command runs, " +
 			"and automatically redacted from stdout, stderr and errors so plaintext never enters model context. " +
 			"Foreground only (body.background must be omitted or false).",
@@ -109,7 +112,7 @@ func parseSecretEnv(raw any) ([]secretBinding, error) {
 
 	obj, ok := raw.(map[string]any)
 	if !ok {
-		return nil, errors.New(`secret_env must be an object mapping environment variable names to Vault references such as "<slug>#<field>"`)
+		return nil, errors.New(`secret_env must be an object mapping environment variable names to Vault references such as "<secret_id>#<field>"`)
 	}
 
 	if len(obj) == 0 {
@@ -138,7 +141,7 @@ func parseSecretEnv(raw any) ([]secretBinding, error) {
 
 		rawRef, isStr := obj[envName].(string)
 		if !isStr {
-			return nil, fmt.Errorf(`secret_env[%q] must be a string Vault reference such as "<slug>#<field>"`, envName)
+			return nil, fmt.Errorf(`secret_env[%q] must be a string Vault reference such as "<secret_id>#<field>"`, envName)
 		}
 
 		trimmed := strings.TrimSpace(rawRef)
@@ -146,17 +149,20 @@ func parseSecretEnv(raw any) ([]secretBinding, error) {
 			return nil, fmt.Errorf("secret_env[%q] must not be empty", envName)
 		}
 
-		slug, field, hasHash := strings.Cut(trimmed, "#")
-		slug = strings.TrimSpace(slug)
+		secretID, field, hasHash := strings.Cut(trimmed, "#")
+		secretID = strings.TrimSpace(secretID)
 		field = strings.TrimSpace(field)
-		if slug == "" || (hasHash && field == "") {
-			return nil, fmt.Errorf(`secret_env[%q] = %q must use "<slug>#<field>" (or "<slug>" for single-value secrets)`, envName, rawRef)
+		if secretID == "" || (hasHash && field == "") {
+			return nil, fmt.Errorf(`secret_env[%q] = %q must use "<secret_id>#<field>" (or "<secret_id>" for single-value secrets)`, envName, rawRef)
+		}
+		if !uuidPattern.MatchString(secretID) || secretID == "00000000-0000-0000-0000-000000000000" {
+			return nil, fmt.Errorf(`secret_env[%q] = %q must reference a Vault secret UUID ("<secret_id>#<field>" or "<secret_id>")`, envName, rawRef)
 		}
 
 		bindings = append(bindings, secretBinding{
-			envName:   envName,
-			secretRef: slug,
-			field:     field,
+			envName:  envName,
+			secretID: strings.ToLower(secretID),
+			field:    field,
 		})
 	}
 
@@ -164,7 +170,7 @@ func parseSecretEnv(raw any) ([]secretBinding, error) {
 }
 
 type cachedSecret struct {
-	slug       string
+	id         string
 	secretType string
 	revealed   map[string]any
 }
@@ -181,10 +187,10 @@ func (s *Server) resolveSecretEnv(ctx context.Context, bindings []secretBinding)
 	cache := map[string]*cachedSecret{}
 
 	for _, binding := range bindings {
-		key := strings.ToLower(binding.secretRef)
+		key := binding.secretID
 		entry, ok := cache[key]
 		if !ok {
-			lookedUp, err := s.lookupVaultSecret(ctx, binding.secretRef)
+			lookedUp, err := s.getVaultSecret(ctx, binding.secretID)
 			if err != nil {
 				return nil, fmt.Errorf("secret_env[%s]: %w", binding.envName, err)
 			}
@@ -194,7 +200,7 @@ func (s *Server) resolveSecretEnv(ctx context.Context, bindings []secretBinding)
 
 		// Live TOTP codes come from generate-login-totp so sealed logins still work.
 		if entry.secretType == "login" && binding.field == "totp_code" {
-			code, err := s.generateVaultTOTP(ctx, entry.slug)
+			code, err := s.generateVaultTOTP(ctx, entry.id)
 			if err != nil {
 				return nil, fmt.Errorf("secret_env[%s]: %w", binding.envName, err)
 			}
@@ -203,14 +209,14 @@ func (s *Server) resolveSecretEnv(ctx context.Context, bindings []secretBinding)
 		}
 
 		if entry.revealed == nil {
-			revealed, err := s.revealVaultSecret(ctx, entry.secretType, entry.slug)
+			revealed, err := s.revealVaultSecret(ctx, entry.secretType, entry.id)
 			if err != nil {
 				return nil, fmt.Errorf("secret_env[%s]: %w", binding.envName, err)
 			}
 			entry.revealed = revealed
 		}
 
-		val, err := extractVaultField(entry.secretType, entry.revealed, binding.secretRef, binding.field)
+		val, err := extractVaultField(entry.secretType, entry.revealed, binding.secretID, binding.field)
 		if err != nil {
 			return nil, fmt.Errorf("secret_env[%s]: %w", binding.envName, err)
 		}
@@ -228,82 +234,82 @@ func (s *Server) resolveSecretEnv(ctx context.Context, bindings []secretBinding)
 	return resolved, nil
 }
 
-func (s *Server) lookupVaultSecret(ctx context.Context, slug string) (*cachedSecret, error) {
+func (s *Server) getVaultSecret(ctx context.Context, secretID string) (*cachedSecret, error) {
 	res, err := s.client.Call(ctx, leaflow.Call{
 		Service:   "vault",
-		Operation: "lookup-secret",
-		Arguments: map[string]any{"slug": slug},
+		Operation: "get-secret",
+		Arguments: map[string]any{"secretId": secretID},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("lookup Vault secret %q: %w", slug, err)
+		return nil, fmt.Errorf("get Vault secret %q: %w", secretID, err)
 	}
 
 	fields, ok := res.Value.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("Vault secret %q returned an unexpected lookup payload", slug)
+		return nil, fmt.Errorf("Vault secret %q returned an unexpected metadata payload", secretID)
 	}
 
 	if status, _ := fields["status"].(string); status == "disabled" {
-		return nil, fmt.Errorf("Vault secret %q is disabled", slug)
+		return nil, fmt.Errorf("Vault secret %q is disabled", secretID)
 	}
 
 	secretType, _ := fields["type"].(string)
 	if secretType == "" {
-		return nil, fmt.Errorf("Vault secret %q has no type", slug)
+		return nil, fmt.Errorf("Vault secret %q has no type", secretID)
 	}
 
-	canonicalSlug, _ := fields["slug"].(string)
-	if canonicalSlug == "" {
-		canonicalSlug = slug
+	canonicalID, _ := fields["id"].(string)
+	if canonicalID == "" {
+		canonicalID = secretID
 	}
 
 	return &cachedSecret{
-		slug:       canonicalSlug,
+		id:         canonicalID,
 		secretType: secretType,
 	}, nil
 }
 
-func (s *Server) revealVaultSecret(ctx context.Context, secretType, slug string) (map[string]any, error) {
+func (s *Server) revealVaultSecret(ctx context.Context, secretType, secretID string) (map[string]any, error) {
 	revealOp, ok := revealOpBySecretType[secretType]
 	if !ok {
-		return nil, fmt.Errorf("unsupported Vault secret type %q for %q", secretType, slug)
+		return nil, fmt.Errorf("unsupported Vault secret type %q for %q", secretType, secretID)
 	}
 
 	res, err := s.client.Call(ctx, leaflow.Call{
 		Service:   "vault",
 		Operation: revealOp,
-		Arguments: map[string]any{"secretId": slug},
+		Arguments: map[string]any{"secretId": secretID},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("reveal Vault %s %q: %w", secretType, slug, err)
+		return nil, fmt.Errorf("reveal Vault %s %q: %w", secretType, secretID, err)
 	}
 
 	fields, ok := res.Value.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("Vault %s %q returned an unexpected reveal payload", secretType, slug)
+		return nil, fmt.Errorf("Vault %s %q returned an unexpected reveal payload", secretType, secretID)
 	}
 
 	return fields, nil
 }
 
-func (s *Server) generateVaultTOTP(ctx context.Context, slug string) (string, error) {
+func (s *Server) generateVaultTOTP(ctx context.Context, secretID string) (string, error) {
 	res, err := s.client.Call(ctx, leaflow.Call{
 		Service:   "vault",
 		Operation: "generate-login-totp",
-		Arguments: map[string]any{"secretId": slug},
+		Arguments: map[string]any{"secretId": secretID},
 	})
 	if err != nil {
-		return "", fmt.Errorf("generate TOTP for %q: %w", slug, err)
+		return "", fmt.Errorf("generate TOTP for %q: %w", secretID, err)
 	}
 
 	fields, ok := res.Value.(map[string]any)
 	if !ok {
-		return "", fmt.Errorf("Vault TOTP for %q returned an unexpected payload", slug)
+		return "", fmt.Errorf("Vault TOTP for %q returned an unexpected payload", secretID)
 	}
 
 	code, _ := fields["code"].(string)
 	if code == "" {
-		return "", fmt.Errorf("Vault TOTP for %q returned an empty code", slug)
+		return "", fmt.Errorf("Vault TOTP for %q returned an empty code", secretID)
 	}
 
 	return code, nil
@@ -315,7 +321,7 @@ func extractVaultField(secretType string, revealed map[string]any, ref, requeste
 	target := requested
 	if target == "" {
 		if defaultField == "" {
-			return nil, fmt.Errorf("%q requires an explicit field (<slug>#<field>); available fields: %s", ref, formatKeyList(fields))
+			return nil, fmt.Errorf("%q requires an explicit field (<secret_id>#<field>); available fields: %s", ref, formatKeyList(fields))
 		}
 		target = defaultField
 	}

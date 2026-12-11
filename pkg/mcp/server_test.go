@@ -281,14 +281,16 @@ func TestSearchOperationsAndBatchSchema(t *testing.T) {
 
 func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 	const (
-		machineID = "11111111-1111-4111-8111-111111111111"
-		commandID = "cmd-01"
-		secretVal = "s3cr'et&Pass/2026!"
-		totpCode  = "654321"
+		machineID      = "11111111-1111-4111-8111-111111111111"
+		ghcrSecretID   = "01960000-0000-7000-8000-000000000001"
+		loginSecretID  = "01960000-0000-7000-8000-000000000002"
+		commandID      = "cmd-01"
+		secretVal      = "s3cr'et&Pass/2026!"
+		totpCode       = "654321"
 	)
 
 	var (
-		lookupCalls atomic.Int32
+		getCalls    atomic.Int32
 		revealCalls atomic.Int32
 		seenCommand string
 	)
@@ -297,13 +299,13 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch {
-		case r.URL.Path == "/api/v1/secrets:lookup" && r.URL.Query().Get("slug") == "prod-ghcr":
-			lookupCalls.Add(1)
-			_, _ = w.Write([]byte(`{"slug":"prod-ghcr","type":"docker_registry","status":"active","revealable":true}`))
-		case r.URL.Path == "/api/v1/docker-registries/prod-ghcr:reveal":
+		case r.URL.Path == "/api/v1/secrets/"+ghcrSecretID:
+			getCalls.Add(1)
+			_, _ = w.Write([]byte(`{"id":"` + ghcrSecretID + `","name":"Prod GHCR","type":"docker_registry","status":"active","revealable":true}`))
+		case r.URL.Path == "/api/v1/docker-registries/"+ghcrSecretID+":reveal":
 			revealCalls.Add(1)
 			_, _ = w.Write([]byte(`{
-				"slug": "prod-ghcr",
+				"id": "` + ghcrSecretID + `",
 				"version": 1,
 				"server": "ghcr.io",
 				"username": "deployer",
@@ -311,9 +313,9 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 				"email": "ops@example.com",
 				"dockerconfigjson": "{\"auths\":{\"ghcr.io\":{\"username\":\"deployer\",\"password\":\"` + secretVal + `\"}}}"
 			}`))
-		case r.URL.Path == "/api/v1/secrets:lookup" && r.URL.Query().Get("slug") == "corp-login":
-			_, _ = w.Write([]byte(`{"slug":"corp-login","type":"login","status":"active","revealable":false}`))
-		case r.URL.Path == "/api/v1/logins/corp-login:generateTotp":
+		case r.URL.Path == "/api/v1/secrets/"+loginSecretID:
+			_, _ = w.Write([]byte(`{"id":"` + loginSecretID + `","name":"Corp Login","type":"login","status":"active","revealable":false}`))
+		case r.URL.Path == "/api/v1/logins/"+loginSecretID+":generateTotp":
 			_, _ = w.Write([]byte(`{"code":"` + totpCode + `","digits":6,"period_seconds":30,"expires_at":"2026-12-08T10:30:00Z"}`))
 		case r.URL.Path == "/api/v1/machines/"+machineID+":runCommand":
 			rawBody, _ := io.ReadAll(r.Body)
@@ -392,13 +394,13 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Secret injection + single lookup/reveal cache + Base64 decode + redaction.
+	// 1. Secret injection + single get/reveal cache + Base64 decode + redaction.
 	res := server.call(ctx, "fleet", "run-machine-command", map[string]any{
 		"machineId": machineID,
 		"secret_env": map[string]any{
-			"REG_HOST": "prod-ghcr#server",
-			"REG_PASS": "prod-ghcr#password",
-			"OTP":      "corp-login#totp_code",
+			"REG_HOST": ghcrSecretID + "#server",
+			"REG_PASS": ghcrSecretID + "#password",
+			"OTP":      loginSecretID + "#totp_code",
 		},
 		"body": map[string]any{
 			"command": `printf '%s' "$REG_PASS" | docker login "$REG_HOST" --password-stdin`,
@@ -407,8 +409,8 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("secret_env command failed: %s", contentText(res))
 	}
-	if lookupCalls.Load() != 1 || revealCalls.Load() != 1 {
-		t.Fatalf("expected 1 lookup & 1 reveal for prod-ghcr, got lookup=%d reveal=%d", lookupCalls.Load(), revealCalls.Load())
+	if getCalls.Load() != 1 || revealCalls.Load() != 1 {
+		t.Fatalf("expected 1 get & 1 reveal for prod-ghcr, got get=%d reveal=%d", getCalls.Load(), revealCalls.Load())
 	}
 	wantExport := "export REG_PASS='s3cr'\\''et&Pass/2026!'\n"
 	if !strings.Contains(seenCommand, wantExport) {
@@ -437,7 +439,7 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 	errRes := server.call(ctx, "fleet", "run-machine-command", map[string]any{
 		"machineId": machineID,
 		"secret_env": map[string]any{
-			"REG_PASS": "prod-ghcr#password",
+			"REG_PASS": ghcrSecretID + "#password",
 		},
 		"body": map[string]any{
 			"command": "FAIL_WITH_LEAK",
@@ -466,7 +468,7 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 	// 3. Background + secret_env is refused.
 	bgRes := server.call(ctx, "fleet", "run-machine-command", map[string]any{
 		"machineId":  machineID,
-		"secret_env": map[string]any{"REG_PASS": "prod-ghcr#password"},
+		"secret_env": map[string]any{"REG_PASS": ghcrSecretID + "#password"},
 		"body":       map[string]any{"command": "sleep 10", "background": true},
 	})
 	if !bgRes.IsError || !strings.Contains(contentText(bgRes), "foreground") {
@@ -476,11 +478,21 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 	// 4. Blocked env var is refused.
 	blockedRes := server.call(ctx, "fleet", "run-machine-command", map[string]any{
 		"machineId":  machineID,
-		"secret_env": map[string]any{"LD_PRELOAD": "prod-ghcr#password"},
+		"secret_env": map[string]any{"LD_PRELOAD": ghcrSecretID + "#password"},
 		"body":       map[string]any{"command": "id"},
 	})
 	if !blockedRes.IsError || !strings.Contains(contentText(blockedRes), "cannot be overridden") {
 		t.Fatalf("expected LD_PRELOAD refusal, got:\n%s", contentText(blockedRes))
+	}
+
+	// 4b. Non-UUID secret_env reference is refused.
+	nonUUIDRes := server.call(ctx, "fleet", "run-machine-command", map[string]any{
+		"machineId":  machineID,
+		"secret_env": map[string]any{"REG_PASS": "prod-ghcr#password"},
+		"body":       map[string]any{"command": "id"},
+	})
+	if !nonUUIDRes.IsError || !strings.Contains(contentText(nonUUIDRes), "UUID") {
+		t.Fatalf("expected non-UUID secret_env refusal, got:\n%s", contentText(nonUUIDRes))
 	}
 
 	// 5. read-machine-command-output decodes UTF-8 and preserves non-UTF-8 binary as base64.
