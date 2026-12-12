@@ -11,11 +11,10 @@ info:
     Every request carries an IAM scoped token (`bearerAuth`). The owning project is determined by the token.
     Enable Recommendation once per project (`recommendation:enablement.create`) before managing datasets or serving feeds.
     - `recommendation:enablement.create` — enable or disable Recommendation for the project.
-    - `recommendation:dataset.read` — list, query, inspect datasets, items, item stats, models, training jobs, and metrics.
+    - `recommendation:dataset.read` — list, query, and inspect datasets, items, viewers, item stats, and metrics.
     - `recommendation:dataset.manage` — create, update, and delete datasets.
     - `recommendation:item.write` — synchronize, batch synchronize, or delete items.
     - `recommendation:feed.serve` — request recommendation pages, rerank candidates, look up similar items or viewers, record feedback, inspect or update viewer profiles and preferences, and reset viewers.
-    - `recommendation:model.train` — schedule training jobs and activate or roll back models.
 
     ## Error Reasons
 
@@ -26,8 +25,6 @@ info:
     - `ENABLEMENT_NOT_ENABLED` (409) — Recommendation is not currently active for the project.
     - `RECOMMENDATION_DATASET_NOT_FOUND` (404) — dataset does not exist in the authenticated project.
     - `RECOMMENDATION_ITEM_NOT_FOUND` (404) — item does not exist in the dataset.
-    - `RECOMMENDATION_MODEL_NOT_FOUND` (404) — model version does not exist in the dataset.
-    - `RECOMMENDATION_JOB_NOT_FOUND` (404) — training job does not exist in the dataset.
     - `RECOMMENDATION_REVISION_CONFLICT` (409) — stale dataset or source revision, or conflicting content at the same revision.
     - `RECOMMENDATION_EVENT_CONFLICT` (409) — event ID reused with a different payload.
     - `RECOMMENDATION_INVALID_ATTRIBUTION` (400) — invalid, expired, or mismatched attribution token.
@@ -52,8 +49,6 @@ tags:
     description: Personalized feed generation, candidate reranking, site-wide trending leaderboards, and interaction feedback.
   - name: Viewers
     description: Viewer interest profiles, explicit preferences, similar audiences, interaction history, and privacy resets.
-  - name: Models
-    description: Model training, versions, and activation.
 paths:
   /api/v1/enablement:
     get:
@@ -119,8 +114,8 @@ paths:
         - Dashboard
       summary: Get project dashboard
       description: |-
-        Returns a project overview covering dataset totals, catalog counts, active models,
-        training activity, interaction metrics over the requested window, and top trending items.
+        Returns a project overview covering dataset totals, catalog counts, personalization readiness,
+        interaction metrics over the requested window, and top trending items.
       parameters:
         - name: window
           in: query
@@ -211,7 +206,7 @@ paths:
       tags:
         - Datasets
       summary: Get a dataset
-      description: Returns dataset settings, serving policy, and active model metadata.
+      description: Returns dataset settings, serving policy, and personalization readiness.
       responses:
         "200":
           description: OK
@@ -250,7 +245,7 @@ paths:
         - Datasets
       summary: Delete a dataset
       description: |-
-        Deletes the dataset and its associated items, models, and metrics.
+        Deletes the dataset and its associated items, viewer state, and metrics.
         Supply the current `revision` (`RECOMMENDATION_REVISION_CONFLICT`).
       parameters:
         - name: revision
@@ -638,6 +633,49 @@ paths:
           description: No Content
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    get:
+      operationId: list-viewers
+      tags:
+        - Viewers
+      summary: List active viewers
+      description: |-
+        Lists viewers with recorded activity or saved preferences in the dataset over the requested
+        window. Supports substring filtering on `viewer_id` and sorting by recency or engagement volume.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: Lookback window (`7d`, `30d`, or `90d`). Defaults to `30d`.
+          schema:
+            $ref: "#/components/schemas/ProfileWindow"
+        - name: search
+          in: query
+          required: false
+          description: Optional case-insensitive substring filter applied to `viewer_id`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: sort
+          in: query
+          required: false
+          description: Sort order (`last_active`, `events`, or `likes`). Defaults to `last_active`.
+          schema:
+            $ref: "#/components/schemas/ViewerListSort"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewerList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/viewers:batchGetProfiles:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
@@ -844,107 +882,6 @@ paths:
                 $ref: "#/components/schemas/ViewerInteractionList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/training-jobs:
-    parameters:
-      - $ref: "#/components/parameters/DatasetId"
-    post:
-      operationId: create-training-job
-      tags:
-        - Models
-      summary: Schedule model training
-      description: |-
-        Schedules an asynchronous training job for the dataset. If a job is already queued or running for
-        this dataset, that active job is returned instead of creating a duplicate.
-      responses:
-        "202":
-          description: Accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TrainingJob"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-    get:
-      operationId: list-training-jobs
-      tags:
-        - Models
-      summary: List training jobs
-      description: Lists recent training jobs for the dataset, newest first.
-      parameters:
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TrainingJobList"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/training-jobs/{jobId}:
-    parameters:
-      - $ref: "#/components/parameters/DatasetId"
-      - $ref: "#/components/parameters/JobId"
-    get:
-      operationId: get-training-job
-      tags:
-        - Models
-      summary: Get a training job
-      description: Returns the current status, timing, produced model version, or failure reason of a training job.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TrainingJob"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/models:
-    parameters:
-      - $ref: "#/components/parameters/DatasetId"
-    get:
-      operationId: list-models
-      tags:
-        - Models
-      summary: List model versions
-      description: Lists retained model versions for the dataset, newest first.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ModelList"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/active-model:
-    parameters:
-      - $ref: "#/components/parameters/DatasetId"
-    put:
-      operationId: activate-model
-      tags:
-        - Models
-      summary: Set active model
-      description: |-
-        Activates a retained model version for personalized ranking, or passes `model_id: null` to revert to
-        baseline ranking. Does not alter dataset serving policy.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ActivateModelRequest"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Dataset"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/stats:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
@@ -1011,15 +948,13 @@ components:
         type: string
         minLength: 1
         maxLength: 200
-    JobId:
-      name: jobId
-      in: path
-      required: true
-      description: Training job UUID.
-      schema:
-        type: string
-        format: uuid
   schemas:
+    PersonalizationStatus:
+      type: string
+      enum:
+        - warming
+        - ready
+      description: Whether automatic personalization is warming up on early traffic (`warming`) or active (`ready`).
     EnablementStatus:
       type: string
       enum:
@@ -1176,7 +1111,7 @@ components:
         - name
         - policy
         - revision
-        - active_model_id
+        - personalization_status
         - last_trained_at
         - created_at
         - updated_at
@@ -1194,16 +1129,14 @@ components:
           type: integer
           format: int64
           minimum: 1
-        active_model_id:
-          type:
-            - string
-            - "null"
-          format: uuid
+        personalization_status:
+          $ref: "#/components/schemas/PersonalizationStatus"
         last_trained_at:
           type:
             - string
             - "null"
           format: date-time
+          description: Timestamp of the most recent automatic personalization refresh, or null before the first refresh.
         created_at:
           type: string
           format: date-time
@@ -1591,133 +1524,6 @@ components:
           maxItems: 100
           items:
             $ref: "#/components/schemas/FeedbackRequest"
-    Model:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - samples
-        - trained_until
-        - metrics
-        - created_at
-      properties:
-        id:
-          type: string
-          format: uuid
-        samples:
-          type: integer
-          format: int64
-          minimum: 0
-        trained_until:
-          type: string
-          format: date-time
-        metrics:
-          type: object
-          additionalProperties:
-            type: number
-            format: double
-        created_at:
-          type: string
-          format: date-time
-    ModelList:
-      type: object
-      additionalProperties: false
-      required:
-        - items
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/Model"
-    ActivateModelRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - model_id
-      properties:
-        model_id:
-          type:
-            - string
-            - "null"
-          format: uuid
-          description: Retained model version UUID to activate, or `null` to revert to baseline ranking.
-    TrainingJobTrigger:
-      type: string
-      enum:
-        - manual
-        - scheduled
-    TrainingJobStatus:
-      type: string
-      enum:
-        - queued
-        - running
-        - succeeded
-        - failed
-        - canceled
-    TrainingJob:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - dataset_id
-        - trigger
-        - status
-        - model_id
-        - error_code
-        - error_message
-        - started_at
-        - finished_at
-        - created_at
-        - updated_at
-      properties:
-        id:
-          type: string
-          format: uuid
-        dataset_id:
-          type: string
-          format: uuid
-        trigger:
-          $ref: "#/components/schemas/TrainingJobTrigger"
-        status:
-          $ref: "#/components/schemas/TrainingJobStatus"
-        model_id:
-          type:
-            - string
-            - "null"
-          format: uuid
-        error_code:
-          type: string
-        error_message:
-          type: string
-        started_at:
-          type:
-            - string
-            - "null"
-          format: date-time
-        finished_at:
-          type:
-            - string
-            - "null"
-          format: date-time
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-    TrainingJobList:
-      type: object
-      additionalProperties: false
-      required:
-        - items
-        - pagination
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/TrainingJob"
-        pagination:
-          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
     Statistic:
       type: object
       additionalProperties: false
@@ -1953,9 +1759,6 @@ components:
         - datasets
         - items
         - public_items
-        - active_models
-        - active_training_jobs
-        - failed_training_jobs_24h
         - metrics
       properties:
         datasets:
@@ -1970,76 +1773,8 @@ components:
           type: integer
           format: int64
           minimum: 0
-        active_models:
-          type: integer
-          format: int64
-          minimum: 0
-        active_training_jobs:
-          type: integer
-          format: int64
-          minimum: 0
-        failed_training_jobs_24h:
-          type: integer
-          format: int64
-          minimum: 0
         metrics:
           $ref: "#/components/schemas/DashboardMetrics"
-    ModelSummary:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - samples
-        - trained_until
-        - created_at
-      properties:
-        id:
-          type: string
-          format: uuid
-        samples:
-          type: integer
-          format: int64
-          minimum: 0
-        trained_until:
-          type: string
-          format: date-time
-        created_at:
-          type: string
-          format: date-time
-    TrainingJobSummary:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - status
-        - trigger
-        - model_id
-        - error_code
-        - created_at
-        - finished_at
-      properties:
-        id:
-          type: string
-          format: uuid
-        status:
-          $ref: "#/components/schemas/TrainingJobStatus"
-        trigger:
-          $ref: "#/components/schemas/TrainingJobTrigger"
-        model_id:
-          type:
-            - string
-            - "null"
-          format: uuid
-        error_code:
-          type: string
-        created_at:
-          type: string
-          format: date-time
-        finished_at:
-          type:
-            - string
-            - "null"
-          format: date-time
     DatasetStatus:
       type: object
       additionalProperties: false
@@ -2050,8 +1785,8 @@ components:
         - items
         - public_items
         - latest_item_at
-        - active_model
-        - latest_job
+        - personalization_status
+        - last_trained_at
         - metrics
         - top_trending
       properties:
@@ -2077,14 +1812,13 @@ components:
             - string
             - "null"
           format: date-time
-        active_model:
-          oneOf:
-            - $ref: "#/components/schemas/ModelSummary"
-            - type: "null"
-        latest_job:
-          oneOf:
-            - $ref: "#/components/schemas/TrainingJobSummary"
-            - type: "null"
+        personalization_status:
+          $ref: "#/components/schemas/PersonalizationStatus"
+        last_trained_at:
+          type:
+            - string
+            - "null"
+          format: date-time
         metrics:
           $ref: "#/components/schemas/DashboardMetrics"
         top_trending:
@@ -2140,8 +1874,8 @@ components:
           minLength: 1
           maxLength: 160
           description: Case-insensitive literal substring.
-        has_active_model:
-          type: boolean
+        personalization_status:
+          $ref: "#/components/schemas/PersonalizationStatus"
         created_at:
           $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
         order_by:
@@ -2850,6 +2584,48 @@ components:
           format: int64
           minimum: 1
           maximum: 50
+    ViewerListSort:
+      type: string
+      enum:
+        - last_active
+        - events
+        - likes
+    ViewerSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - maturity
+        - activity
+        - has_preferences
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        maturity:
+          $ref: "#/components/schemas/ViewerMaturity"
+        activity:
+          $ref: "#/components/schemas/ViewerActivity"
+        has_preferences:
+          type: boolean
+          description: Whether explicit interests or mute filters are saved for this viewer.
+    ViewerList:
+      type: object
+      additionalProperties: false
+      required:
+        - window
+        - items
+        - pagination
+      properties:
+        window:
+          $ref: "#/components/schemas/ProfileWindow"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewerSummary"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
     ViewerProfileList:
       type: object
       additionalProperties: false
