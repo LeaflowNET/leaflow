@@ -15,13 +15,17 @@ import (
 	"github.com/LeaflowNET/leaflow/internal/auth"
 )
 
-var ErrNoTokenOnStdin = errors.New("no token on stdin")
+var (
+	ErrNoTokenOnStdin       = errors.New("no token on stdin")
+	ErrConflictingLoginMode = errors.New("cannot combine --service-account with --with-token or --device")
+)
 
 func newLoginCommand(ext *extension.Context) *cobra.Command {
 	var (
-		useDevice bool
-		noBrowser bool
-		withToken bool
+		useDevice      bool
+		noBrowser      bool
+		withToken      bool
+		serviceAccount string
 	)
 
 	cmd := &cobra.Command{
@@ -37,7 +41,18 @@ The redirect is a loopback listener on 127.0.0.1, on a port the OS picks.
 Where a loopback redirect cannot arrive — over ssh, in a container, on a
 headless host — use --device and approve the code from another machine.
 
-For CI, pipe a refresh token in:
+For automation with a project service account, pass a credentials file or read
+JSON / Base64 JSON from stdin:
+
+    leaflow login --service-account ./sa.json
+    echo "$LEAFLOW_CREDENTIALS_BASE64" | leaflow login --service-account -
+
+Or run statelessly in CI without calling login by setting LEAFLOW_CREDENTIALS
+(file path, inline JSON, or Base64 JSON), LEAFLOW_CREDENTIALS_BASE64, or
+LEAFLOW_SERVICE_ACCOUNT_ID + LEAFLOW_SERVICE_ACCOUNT_KEY_ID +
+LEAFLOW_SERVICE_ACCOUNT_PRIVATE_KEY.
+
+For personal CI sessions, pipe a refresh token in:
 
     echo "$LEAFLOW_REFRESH_TOKEN" | leaflow login --with-token
 
@@ -53,14 +68,22 @@ or set LEAFLOW_TOKEN to a scoped token and do not sign in at all.`,
 		"print the URL instead of opening a browser")
 	cmd.Flags().BoolVar(&withToken, "with-token", false,
 		"read a refresh token from stdin instead of signing in interactively")
+	cmd.Flags().StringVar(&serviceAccount, "service-account", "",
+		"sign in with a service account JSON file path (or '-' to read JSON / Base64 JSON from stdin)")
 
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if serviceAccount != "" && (withToken || useDevice) {
+			return ErrConflictingLoginMode
+		}
+
 		var (
 			creds *auth.Credentials
 			err   error
 		)
 
 		switch {
+		case serviceAccount != "":
+			creds, err = signInWithServiceAccount(cmd, ext, serviceAccount)
 		case withToken:
 			creds, err = signInWithToken(cmd, ext)
 		case useDevice:
@@ -74,7 +97,11 @@ or set LEAFLOW_TOKEN to a scoped token and do not sign in at all.`,
 		}
 
 		cfg := ext.Config
-		cfg.EditContext("").Account = creds.Account
+		active := cfg.EditContext("")
+		active.Account = creds.Account
+		if creds.ServiceAccount != nil && creds.ProjectID != "" {
+			active.Project = creds.ProjectID
+		}
 
 		if err := cfg.Save(); err != nil {
 			return err
@@ -86,7 +113,14 @@ or set LEAFLOW_TOKEN to a scoped token and do not sign in at all.`,
 			"context":   cfg.CurrentName(),
 		}
 
-		if project := cfg.Context().Project; project == "" {
+		if creds.ServiceAccount != nil {
+			result["auth_type"] = "service_account"
+			result["service_account_id"] = creds.ServiceAccount.ServiceAccountID
+			result["key_id"] = creds.ServiceAccount.KeyID
+			if creds.ProjectID != "" {
+				result["project"] = creds.ProjectID
+			}
+		} else if project := cfg.Context().Project; project == "" {
 			result["next"] = "leaflow project use <project>"
 		} else {
 			result["project"] = project
@@ -194,6 +228,28 @@ func signInWithToken(cmd *cobra.Command, ext *extension.Context) (*auth.Credenti
 	}
 
 	return ext.Tokens.LoginWithRefreshToken(cmd.Context(), token)
+}
+
+func signInWithServiceAccount(cmd *cobra.Command, ext *extension.Context, source string) (*auth.Credentials, error) {
+	var (
+		sa  *auth.ServiceAccountCredentials
+		err error
+	)
+
+	if source == "-" {
+		data, readErr := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 256*1024))
+		if readErr != nil {
+			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidServiceAccountCredentials, readErr)
+		}
+		sa, err = auth.ParseServiceAccountCredentials(data)
+	} else {
+		sa, err = auth.LoadServiceAccountFile(source)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return ext.Tokens.LoginWithServiceAccount(cmd.Context(), sa)
 }
 
 // isInteractive reports whether stdin is a terminal, which decides whether the

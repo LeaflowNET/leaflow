@@ -105,6 +105,10 @@ type Credentials struct {
 	// projects without clearing it would not fail — it would succeed against the
 	// wrong project, which is worse than any error.
 	ProjectID string `json:"project_id,omitempty"`
+
+	// ServiceAccount holds the Ed25519 signing key material when the context
+	// signed in with a project service account instead of a personal account.
+	ServiceAccount *ServiceAccountCredentials `json:"service_account,omitempty"`
 }
 
 type keyringBackend interface {

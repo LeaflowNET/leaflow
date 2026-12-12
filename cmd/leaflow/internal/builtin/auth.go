@@ -8,11 +8,13 @@ package builtin
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/LeaflowNET/leaflow/cmd/leaflow/internal/extension"
+	"github.com/LeaflowNET/leaflow/pkg/spec"
 )
 
 var (
@@ -90,16 +92,32 @@ inspecting state should not change it.`,
 			}
 
 			if status.FromEnv {
-				result["source"] = "LEAFLOW_TOKEN"
+				if status.EnvSource != "" {
+					result["source"] = status.EnvSource
+				} else {
+					result["source"] = "LEAFLOW_TOKEN"
+				}
 			} else {
 				result["source"] = status.Storage
+			}
+
+			if status.AuthType != "" {
+				result["auth_type"] = status.AuthType
 			}
 
 			if status.Account != "" {
 				result["account"] = status.Account
 			}
 
-			if status.LoggedIn && !status.FromEnv {
+			if status.ServiceAccountID != "" {
+				result["service_account_id"] = status.ServiceAccountID
+			}
+
+			if status.KeyID != "" {
+				result["key_id"] = status.KeyID
+			}
+
+			if status.LoggedIn && !status.FromEnv && status.AuthType != "service_account" {
 				result["offline"] = status.Offline
 			}
 
@@ -118,6 +136,39 @@ inspecting state should not change it.`,
 			return ext.Printer.Print(result)
 		},
 	})
+
+	var printAccountToken bool
+	printTokenCmd := &cobra.Command{
+		Use:   "print-access-token",
+		Short: "Print a usable Bearer token to stdout",
+		Long: `Print a fresh Bearer token to stdout without formatting, suitable for curl and scripts:
+
+    curl -H "Authorization: Bearer $(leaflow auth print-access-token)" https://iam.leaflow.cloud/api/v1/project
+
+By default this prints a project-scoped token (exchanging or renewing as needed,
+using either a signed-in user session or service account credentials). Pass
+--account to print the personal Keycloak account token instead.`,
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			kind := spec.AccessToken
+			if printAccountToken {
+				kind = spec.AccountToken
+			}
+
+			token, err := ext.Tokens.Token(cmd.Context(), kind)
+			if err != nil {
+				return err
+			}
+
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), token)
+			return err
+		},
+	}
+	printTokenCmd.Flags().BoolVar(&printAccountToken, "account", false,
+		"print the personal account token instead of a project-scoped token")
+	cmd.AddCommand(printTokenCmd)
 
 	return cmd
 }

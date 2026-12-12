@@ -210,6 +210,9 @@ func (a *App) buildKernel(cmd *cobra.Command) error {
 		if exchange, found := account.Operation(auth.ExchangeOperation); found {
 			tokens.UseExchange(account.BaseURL, exchange.Path)
 		}
+		if saExchange, found := account.Operation(auth.ServiceAccountExchangeOperation); found {
+			tokens.UseServiceAccountExchange(account.BaseURL, saExchange.Path)
+		}
 	}
 
 	client := transport.New(cfg.Context(), tokens, httpClient)

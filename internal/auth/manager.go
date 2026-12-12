@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -57,10 +58,11 @@ var (
 // for one and get renewal, exchange, or a clear "log in" without each having to
 // remember to check.
 type Manager struct {
-	ctx         *config.Context
-	contextName string
-	store       *Store
-	client      *http.Client
+	ctx             *config.Context
+	contextName     string
+	projectOverride string
+	store           *Store
+	client          *http.Client
 
 	// exchange is where the account face mints scoped tokens: both the path and
 	// the address come from the contract rather than being hardcoded. The path
@@ -68,6 +70,14 @@ type Manager struct {
 	// member", which sends people to look at permissions instead of at this line.
 	exchangePath string
 	exchangeBase string
+
+	saExchangePath string
+	saExchangeBase string
+
+	envMu        sync.Mutex
+	envSAToken   string
+	envSAExpires time.Time
+	envSAProject string
 
 	discovered *endpoints
 }
@@ -80,6 +90,13 @@ const ExchangeOperation = "create-scoped-token"
 func (m *Manager) UseExchange(base, path string) {
 	m.exchangeBase = base
 	m.exchangePath = path
+}
+
+// UseServiceAccountExchange tells the manager where the RFC 7523 service
+// account token endpoint lives when credentials omit token_uri.
+func (m *Manager) UseServiceAccountExchange(base, path string) {
+	m.saExchangeBase = base
+	m.saExchangePath = path
 }
 
 func NewManager(cfg *config.Config, client *http.Client) (*Manager, error) {
@@ -102,10 +119,11 @@ func NewManager(cfg *config.Config, client *http.Client) (*Manager, error) {
 	}
 
 	return &Manager{
-		ctx:         cfg.Context(),
-		contextName: name,
-		store:       store,
-		client:      client,
+		ctx:             cfg.Context(),
+		contextName:     name,
+		projectOverride: cfg.ProjectOverride,
+		store:           store,
+		client:          client,
 	}, nil
 }
 
@@ -116,6 +134,16 @@ func (m *Manager) Token(ctx context.Context, kind spec.Credential) (string, erro
 		}
 
 		return token, nil
+	}
+
+	if sa, _, err := LoadServiceAccountFromEnv(); err != nil {
+		return "", err
+	} else if sa != nil {
+		if kind == spec.AccountToken {
+			return "", ErrAccountTokenWithServiceAccount
+		}
+
+		return m.envServiceAccountToken(ctx, sa)
 	}
 
 	if kind == spec.AccountToken {
@@ -129,6 +157,10 @@ func (m *Manager) accountToken(ctx context.Context) (string, error) {
 	creds, err := m.store.Load()
 	if err != nil {
 		return "", err
+	}
+
+	if creds.ServiceAccount != nil {
+		return "", ErrAccountTokenWithServiceAccount
 	}
 
 	if isUsable(creds.AccountToken, creds.AccountExpires) {
@@ -181,13 +213,17 @@ func (m *Manager) accountToken(ctx context.Context) (string, error) {
 }
 
 func (m *Manager) fetchAccessToken(ctx context.Context) (string, error) {
-	if m.ctx.Project == "" {
-		return "", ErrNeedProject
-	}
-
 	creds, err := m.store.Load()
 	if err != nil {
 		return "", err
+	}
+
+	if creds.ServiceAccount != nil {
+		return m.storedServiceAccountToken(ctx, creds)
+	}
+
+	if m.ctx.Project == "" {
+		return "", ErrNeedProject
 	}
 
 	// The project has to match. A cached token from the previous project would
@@ -215,6 +251,179 @@ func (m *Manager) fetchAccessToken(ctx context.Context) (string, error) {
 	}
 
 	return token, nil
+}
+
+func (m *Manager) resolveServiceAccountTokenURI(sa *ServiceAccountCredentials) (string, error) {
+	if override := strings.TrimSpace(os.Getenv(EnvTokenURI)); override != "" {
+		if err := validateTokenURI(override); err != nil {
+			return "", fmt.Errorf("%w: %s: %v", ErrInvalidServiceAccountCredentials, EnvTokenURI, err)
+		}
+		return override, nil
+	}
+	if sa != nil && strings.TrimSpace(sa.TokenURI) != "" {
+		return strings.TrimSpace(sa.TokenURI), nil
+	}
+	if m.saExchangePath != "" {
+		base, err := m.ctx.ServiceURL(accountService, m.saExchangeBase)
+		if err == nil && base != "" {
+			return strings.TrimRight(base, "/") + m.saExchangePath, nil
+		}
+	}
+	return DefaultServiceAccountTokenURI, nil
+}
+
+func (m *Manager) checkServiceAccountProject(saProject string) error {
+	if m.projectOverride == "" || saProject == "" {
+		return nil
+	}
+	if m.projectOverride != saProject {
+		return fmt.Errorf("%w: --project %s, service account belongs to %s", ErrServiceAccountProjectMismatch, m.projectOverride, saProject)
+	}
+	return nil
+}
+
+func (m *Manager) envServiceAccountToken(ctx context.Context, sa *ServiceAccountCredentials) (string, error) {
+	if err := m.checkServiceAccountProject(sa.ProjectID); err != nil {
+		return "", err
+	}
+
+	m.envMu.Lock()
+	defer m.envMu.Unlock()
+
+	if isUsable(m.envSAToken, m.envSAExpires) {
+		if err := m.checkServiceAccountProject(m.envSAProject); err != nil {
+			return "", err
+		}
+		return m.envSAToken, nil
+	}
+
+	tokenURI, err := m.resolveServiceAccountTokenURI(sa)
+	if err != nil {
+		return "", err
+	}
+
+	token, expires, err := exchangeServiceAccount(ctx, m.client, sa, tokenURI)
+	if err != nil {
+		return "", err
+	}
+
+	projectID := sa.ProjectID
+	if projectID == "" {
+		projectID = readProjectID(token)
+	}
+	if err := m.checkServiceAccountProject(projectID); err != nil {
+		return "", err
+	}
+
+	m.envSAToken = token
+	m.envSAExpires = expires
+	m.envSAProject = projectID
+
+	return token, nil
+}
+
+func (m *Manager) storedServiceAccountToken(ctx context.Context, creds *Credentials) (string, error) {
+	sa := creds.ServiceAccount
+	projectID := sa.ProjectID
+	if projectID == "" {
+		projectID = creds.ProjectID
+	}
+	if err := m.checkServiceAccountProject(projectID); err != nil {
+		return "", err
+	}
+
+	if isUsable(creds.AccessToken, creds.AccessTokenExpires) {
+		return creds.AccessToken, nil
+	}
+
+	unlock := m.lock(ctx)
+	defer unlock()
+
+	creds, err := m.store.Load()
+	if err != nil {
+		return "", err
+	}
+	if creds.ServiceAccount == nil {
+		return "", ErrNoCredentials
+	}
+	if isUsable(creds.AccessToken, creds.AccessTokenExpires) {
+		return creds.AccessToken, nil
+	}
+
+	tokenURI, err := m.resolveServiceAccountTokenURI(creds.ServiceAccount)
+	if err != nil {
+		return "", err
+	}
+
+	token, expires, err := exchangeServiceAccount(ctx, m.client, creds.ServiceAccount, tokenURI)
+	if err != nil {
+		return "", err
+	}
+
+	resolvedProject := creds.ServiceAccount.ProjectID
+	if resolvedProject == "" {
+		resolvedProject = readProjectID(token)
+	}
+	if err := m.checkServiceAccountProject(resolvedProject); err != nil {
+		return "", err
+	}
+
+	creds.AccessToken = token
+	creds.AccessTokenExpires = expires
+	if resolvedProject != "" {
+		creds.ProjectID = resolvedProject
+		if creds.ServiceAccount.ProjectID == "" {
+			creds.ServiceAccount.ProjectID = resolvedProject
+		}
+	}
+
+	if err := m.store.Save(creds); err != nil {
+		return "", err
+	}
+
+	return token, nil
+}
+
+// LoginWithServiceAccount validates and exchanges a service account credential
+// immediately, then persists it in the active context's credential store.
+func (m *Manager) LoginWithServiceAccount(ctx context.Context, sa *ServiceAccountCredentials) (*Credentials, error) {
+	normalized, err := NormalizeServiceAccountCredentials(sa)
+	if err != nil {
+		return nil, err
+	}
+
+	tokenURI, err := m.resolveServiceAccountTokenURI(normalized)
+	if err != nil {
+		return nil, err
+	}
+	if normalized.TokenURI == "" {
+		normalized.TokenURI = tokenURI
+	}
+
+	token, expires, err := exchangeServiceAccount(ctx, m.client, normalized, tokenURI)
+	if err != nil {
+		return nil, err
+	}
+
+	projectID := normalized.ProjectID
+	if projectID == "" {
+		projectID = readProjectID(token)
+		normalized.ProjectID = projectID
+	}
+
+	creds := &Credentials{
+		Account:            normalized.displayName(),
+		AccessToken:        token,
+		AccessTokenExpires: expires,
+		ProjectID:          projectID,
+		ServiceAccount:     normalized,
+	}
+
+	if err := m.store.Save(creds); err != nil {
+		return nil, err
+	}
+
+	return creds, nil
 }
 
 // exchange trades an access token for a scoped token. IAM has no renewal
@@ -469,11 +678,15 @@ func (m *Manager) Logout(ctx context.Context) error {
 
 type Status struct {
 	LoggedIn           bool
+	AuthType           string
 	Account            string
+	ServiceAccountID   string
+	KeyID              string
 	AccountExpires     time.Time
 	Project            string
 	AccessTokenExpires time.Time
 	FromEnv            bool
+	EnvSource          string
 	Storage            string
 
 	// Offline reports whether the stored credential outlives the SSO session.
@@ -486,10 +699,31 @@ type Status struct {
 // state should not change it.
 func (m *Manager) Status() (*Status, error) {
 	if token := os.Getenv(EnvToken); token != "" {
+		project := m.ctx.Project
+		if project == "" {
+			project = readProjectID(token)
+		}
 		return &Status{
-			LoggedIn: true,
-			FromEnv:  true,
-			Project:  m.ctx.Project,
+			LoggedIn:  true,
+			AuthType:  "token",
+			FromEnv:   true,
+			EnvSource: EnvToken,
+			Project:   project,
+		}, nil
+	}
+
+	if sa, source, err := LoadServiceAccountFromEnv(); err != nil {
+		return nil, err
+	} else if sa != nil {
+		return &Status{
+			LoggedIn:         true,
+			AuthType:         "service_account",
+			Account:          sa.displayName(),
+			ServiceAccountID: sa.ServiceAccountID,
+			KeyID:            sa.KeyID,
+			Project:          sa.ProjectID,
+			FromEnv:          true,
+			EnvSource:        source,
 		}, nil
 	}
 
@@ -502,8 +736,26 @@ func (m *Manager) Status() (*Status, error) {
 		return nil, err
 	}
 
+	if creds.ServiceAccount != nil {
+		project := creds.ProjectID
+		if project == "" {
+			project = creds.ServiceAccount.ProjectID
+		}
+		return &Status{
+			LoggedIn:           true,
+			AuthType:           "service_account",
+			Account:            creds.Account,
+			ServiceAccountID:   creds.ServiceAccount.ServiceAccountID,
+			KeyID:              creds.ServiceAccount.KeyID,
+			Project:            project,
+			AccessTokenExpires: creds.AccessTokenExpires,
+			Storage:            m.store.Describe(),
+		}, nil
+	}
+
 	return &Status{
 		LoggedIn:           creds.RefreshToken != "" || creds.AccountToken != "",
+		AuthType:           "user",
 		Account:            creds.Account,
 		AccountExpires:     creds.AccountExpires,
 		Project:            creds.ProjectID,
@@ -524,6 +776,17 @@ func (m *Manager) Status() (*Status, error) {
 func (m *Manager) Invalidate(kind spec.Credential) error {
 	if kind == spec.AccountToken {
 		return ErrCannotRetry
+	}
+
+	m.envMu.Lock()
+	hasEnvToken := m.envSAToken != ""
+	m.envSAToken = ""
+	m.envSAExpires = time.Time{}
+	m.envSAProject = ""
+	m.envMu.Unlock()
+
+	if hasEnvToken {
+		return nil
 	}
 
 	return m.InvalidateProject()

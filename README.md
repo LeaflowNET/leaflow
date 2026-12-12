@@ -83,7 +83,32 @@ opening the link anywhere else — over ssh, for instance — cannot complete it
 Press Enter at the prompt for a code you can approve from any device, or start
 that way with `leaflow login --device`.
 
-For CI, pipe in a refresh token, or set `LEAFLOW_TOKEN` to a scoped token:
+For automation with a project service account (RFC 7523 Ed25519 JWT-Bearer),
+sign in from a credentials JSON file or read JSON / Base64-encoded JSON from stdin:
+
+```sh
+leaflow login --service-account ./sa.json
+echo "$LEAFLOW_CREDENTIALS_BASE64" | leaflow login --service-account -
+```
+
+Or run statelessly in CI without calling `login` using any of:
+
+```sh
+export LEAFLOW_CREDENTIALS=/path/to/sa.json            # file path, inline JSON, or Base64 JSON
+export LEAFLOW_CREDENTIALS_BASE64="<base64-sa-json>"   # explicit Base64 JSON
+# or split fields (no sa.json required, e.g. for user-uploaded keys):
+export LEAFLOW_SERVICE_ACCOUNT_ID="<sa-id>"
+export LEAFLOW_SERVICE_ACCOUNT_KEY_ID="<key-id>"
+export LEAFLOW_SERVICE_ACCOUNT_PRIVATE_KEY="<pkcs8-pem-or-base64>"
+```
+
+Print a fresh Bearer token for `curl` or external tools:
+
+```sh
+curl -H "Authorization: Bearer $(leaflow auth print-access-token)" https://iam.leaflow.cloud/api/v1/project
+```
+
+For personal CI sessions, pipe in a refresh token, or set `LEAFLOW_TOKEN` to a scoped token:
 
 ```sh
 echo "$LEAFLOW_REFRESH_TOKEN" | leaflow login --with-token

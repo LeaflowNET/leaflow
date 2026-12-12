@@ -111,6 +111,23 @@ func classify(err error) Failure {
 			ExitCode: ExitAuth,
 		}
 
+	case errors.Is(err, auth.ErrAccountTokenWithServiceAccount):
+		return Failure{
+			Kind:     "auth",
+			Message:  err.Error(),
+			Hint:     "sign in with a personal account (`leaflow login`) to run account-level commands",
+			ExitCode: ExitAuth,
+		}
+
+	case errors.Is(err, auth.ErrInvalidServiceAccountCredentials),
+		errors.Is(err, auth.ErrServiceAccountRejected),
+		errors.Is(err, auth.ErrServiceAccountProjectMismatch):
+		return Failure{
+			Kind:     "auth",
+			Message:  err.Error(),
+			ExitCode: ExitAuth,
+		}
+
 	case errors.Is(err, auth.ErrNotAMember):
 		return Failure{
 			Kind:     "permission",
@@ -141,7 +158,8 @@ func classify(err error) Failure {
 		errors.Is(err, leaflow.ErrNoSuchService),
 		errors.Is(err, leaflow.ErrInvalidCheckoutOption),
 		errors.Is(err, builtin.ErrAddressNotLocal),
-		errors.Is(err, builtin.ErrInvalidCheckoutTarget):
+		errors.Is(err, builtin.ErrInvalidCheckoutTarget),
+		errors.Is(err, builtin.ErrConflictingLoginMode):
 		return Failure{
 			Kind:     "usage",
 			Message:  err.Error(),

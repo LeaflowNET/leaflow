@@ -42,6 +42,30 @@ func readSubject(token string) string {
 	}
 }
 
+// readProjectID decodes a scoped token's project_id claim for display and
+// metadata resolution without verifying the signature.
+func readProjectID(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+
+	var claims struct {
+		ProjectID string `json:"project_id"`
+	}
+
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(claims.ProjectID)
+}
+
 // isOfflineToken reports whether a refresh token is an offline token.
 //
 // Keycloak marks these with typ "Offline". Read for display only — the realm is
