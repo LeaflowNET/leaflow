@@ -326,6 +326,40 @@ paths:
                 $ref: "#/components/schemas/ConsoleResponseBody"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/instances/{instanceId}/console-output:
+    get:
+      summary: Retrieve the console output
+      description: |-
+        The raw text the instance wrote to its serial console during boot and from the kernel. Useful for diagnosing boot failures and `cloud-init` user-data output without logging in.
+
+        Returns at most the trailing `lines` requested (200 by default, up to 1000) and truncates very large output to the most recent tail. Refused with 412 `INSTANCE_STILL_PENDING` while the instance is still being created, 412 `INSTANCE_SUSPENDED` while restricted or suspended, and 412 `INSTANCE_CONSOLE_UNAVAILABLE` when console output is unavailable for the instance.
+      operationId: get-instance-console-output
+      tags:
+        - instances
+      parameters:
+        - name: instanceId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/InstanceId
+        - name: lines
+          in: query
+          description: Number of trailing lines to return; 200 when omitted.
+          schema:
+            type: integer
+            format: int64
+            default: 200
+            minimum: 1
+            maximum: 1000
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleOutputResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v2/instances/{instanceId}:resetPassword:
     post:
       summary: Reset the login password
@@ -1023,6 +1057,14 @@ components:
             The login account's password. Omitted, only SSH keys log in, those the project shares and those
             of the caller's account.
           $ref: "#/components/schemas/PasswordChoice"
+        user_data:
+          description: |-
+            Custom cloud-init configuration or shell script run on first boot for every instance created by this request.
+
+            Accepts UTF-8 plain text up to 16 KiB (16,384 bytes): a `#cloud-config` YAML document, a shell script starting with `#!`, or a `multipart/mixed` archive containing parts of those two types (including `base64` or `quoted-printable` encoded parts within the 16 KiB limit). Content not recognized by cloud-init, invalid or multi-document `#cloud-config` YAML, YAML anchors or aliases, `merge_how`/`merge_type` overrides, unsupported MIME part types, or payloads over the limit are refused before an order is placed with 422 `INSTANCE_USER_DATA_INVALID`.
+
+            Runs after the platform's own initialization (which installs SSH keys and any requested login password); a `#cloud-config` part extends it rather than replacing its keys or lists. The payload is delivered once at launch and is neither stored nor readable through the API afterwards, and is not executed when booting into rescue mode. Do not embed long-lived secrets in `user_data`, as it remains readable by root inside the instance. When booting from an existing volume, cloud-init may re-run per-instance scripts because the new instance has a new identity.
+          type: string
         labels:
           description:
             Your own classification of each instance, as key-value pairs. A key may not contain a colon,
@@ -1151,6 +1193,15 @@ components:
       required:
         - console_url
       additionalProperties: false
+    ConsoleOutputResponseBody:
+      type: object
+      properties:
+        output:
+          description: The console output as raw text, in the order the instance wrote it.
+          type: string
+      required:
+        - output
+      additionalProperties: false
     ResetInstancePasswordResponseBody:
       type: object
       properties:
@@ -1177,6 +1228,12 @@ components:
             The login account's password on the reinstalled system. Omitted, only SSH keys log in, those the
             project shares and those of the caller's account.
           $ref: "#/components/schemas/PasswordChoice"
+        user_data:
+          description: |-
+            Custom cloud-init configuration or shell script run on first boot after the rebuild, with the same formats and 16 KiB limit as `CreateInstanceRequestBody.user_data`.
+
+            Previous `user_data` from creation or an earlier rebuild is never retained: omit this field (or send an empty string) to reinstall with only the platform's initialization. Delivered once and never stored or readable afterwards. Invalid payloads are refused with 422 `INSTANCE_USER_DATA_INVALID`.
+          type: string
         join_fleet:
           description:
             Whether the rebuilt instance joins Leaflow Fleet. If omitted, the instance's current value is

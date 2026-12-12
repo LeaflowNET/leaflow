@@ -1,0 +1,193 @@
+paths:
+  /api/v1/policy:
+    get:
+      operationId: get-policy
+      tags:
+        - Policy
+      summary: Read the current project review policy
+      description: |-
+        Requires `moderation:policy.read`. Read-only operation; projects without a published policy
+        default to version 1 (all categories medium, overrides disabled).
+      responses:
+        "200":
+          $ref: "#/components/responses/Policy"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    put:
+      operationId: replace-policy
+      tags:
+        - Policy
+      summary: Publish a new immutable project policy version
+      description: |-
+        Requires `moderation:policy.manage`. Must provide the current strong `ETag` in `If-Match`.
+        Returns 428 PRECONDITION_REQUIRED when missing and 412 POLICY_VERSION_CONFLICT when stale.
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/IfMatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicySettings"
+      responses:
+        "200":
+          $ref: "#/components/responses/Policy"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/policy/versions:
+    get:
+      operationId: list-policy-versions
+      tags:
+        - Policy
+      summary: List immutable project policy versions in descending order
+      description: Requires `moderation:policy.read`. Read-only operation using opaque cursor pagination.
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/Limit
+        - $ref: ./openapi.yaml#/components/parameters/Cursor
+      responses:
+        "200":
+          description: Policy version page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyVersionPage"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/policy:preview:
+    post:
+      operationId: preview-policy
+      tags:
+        - Policy
+      summary: Simulate current vs proposed policy workload on retained graded assessments
+      description: |-
+        Requires `moderation:policy.read` and `moderation:analytics.read`. Simulates review workload over retained
+        graded assessments completed in `[from, to)` (max 30 days), excluding per-request overrides and incompatible rubrics.
+        Requires `If-Match` strong ETag (returns 428 PRECONDITION_REQUIRED when omitted and 412 POLICY_VERSION_CONFLICT when stale).
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/IfMatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyPreviewRequest"
+      responses:
+        "200":
+          description: Review workload comparison (`proposed = current + added - removed`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyPreviewResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+components:
+  responses:
+    Policy:
+      description: Current project policy version and strong ETag.
+      headers:
+        ETag:
+          required: true
+          schema:
+            type: string
+            pattern: '^"policy-[1-9][0-9]*"$'
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Policy"
+
+  schemas:
+    PolicySettings:
+      type: object
+      additionalProperties: false
+      required:
+        - sensitivity
+        - allow_overrides
+      properties:
+        sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+        allow_overrides:
+          type: boolean
+
+    Policy:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - settings
+      properties:
+        version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        effective_at:
+          type: string
+          format: date-time
+        changed_by:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        settings:
+          $ref: "#/components/schemas/PolicySettings"
+
+    PolicyVersionPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Policy"
+        next_cursor:
+          type: string
+
+    PolicyPreviewRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+        - settings
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        settings:
+          $ref: "#/components/schemas/PolicySettings"
+
+    PolicyPreviewResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - as_of
+        - policy_version
+        - eligible
+        - excluded
+        - current
+        - proposed
+        - added
+        - removed
+        - urgent
+      properties:
+        as_of:
+          type: string
+          format: date-time
+        policy_version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        eligible:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        excluded:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        current:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        proposed:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        added:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        removed:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        urgent:
+          $ref: ./openapi.yaml#/components/schemas/Count

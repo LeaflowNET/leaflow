@@ -1,0 +1,620 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Content Moderation API
+  version: 1.0.0
+  description: |-
+    Text and image content moderation API for synchronous assessments, post-publication asynchronous jobs,
+    project review policies, human feedback, usage analytics, and check quality metrics.
+
+    ## Authentication
+
+    Every endpoint lives under `/api/v1` and requires an IAM project scoped token (`bearerAuth`).
+    Project and caller identities are derived exclusively from the verified token (`project_id` and `sub`).
+    The service never accepts end-user identities and never executes account sanctions.
+
+    ## Conventions
+
+    - **Project activation**: Enable Content Moderation for a project via `POST /api/v1/enablement` before calling
+      `POST /api/v1/moderations` or `POST /api/v1/jobs` (otherwise `403` `ENABLEMENT_REQUIRED` is returned).
+    - **Orthogonal decisions**: Raw `verdict` (`match`, `no_match`, `uncertain`), evidenced harm `severity`
+      (`low`, `medium`, `high`, `unrated`), project `sensitivity` thresholds, and deterministic `review_priority`
+      (`none`, `normal`, `urgent`) are strictly separated.
+    - **Idempotency**: Supply `Idempotency-Key` on `POST /api/v1/moderations` (optional) and `POST /api/v1/jobs`
+      (required). Keys are scoped to project, caller, and operation for 24 hours and require byte-identical UTF-8 JSON.
+    - **Zero raw-content retention in analytics**: Inputs, context, media, and custom rule text are excluded from
+      analytics and request logs. Asynchronous payloads are retained only while processing and removed once the job
+      reaches a terminal state.
+    - **Pagination & snapshots**: List endpoints use opaque pagination cursors (`next_cursor`). Analytics endpoints
+      return `as_of` UTC timestamps and tolerate brief indexing delays when `as_of` is omitted.
+servers:
+  - url: https://moderation.leaflow.cloud
+    description: Leaflow Content Moderation API
+security:
+  - bearerAuth: []
+tags:
+  - name: Enablement
+    description: Project-level service activation and deactivation.
+  - name: Moderation
+    description: Synchronous assessments and human feedback.
+  - name: Jobs
+    description: Asynchronous post-publication moderation jobs and queue health.
+  - name: Policy
+    description: Versioned project review sensitivity policies and impact preview.
+  - name: Usage
+    description: Synchronous API usage and aggregate assessment volume.
+  - name: Quality
+    description: Per-check evaluation and human review accuracy metrics.
+  - name: History
+    description: Individual synchronous request audit trail.
+paths:
+  /api/v1/enablement:
+    $ref: ./enablement.yaml#/paths/~1api~1v1~1enablement
+  /api/v1/moderations:
+    $ref: ./moderations.yaml#/paths/~1api~1v1~1moderations
+  /api/v1/moderations/{moderationId}:
+    $ref: ./moderations.yaml#/paths/~1api~1v1~1moderations~1{moderationId}
+  /api/v1/moderations/{moderationId}/feedback/{type}/{checkId}:
+    $ref: ./moderations.yaml#/paths/~1api~1v1~1moderations~1{moderationId}~1feedback~1{type}~1{checkId}
+  /api/v1/jobs:
+    $ref: ./jobs.yaml#/paths/~1api~1v1~1jobs
+  /api/v1/jobs/summary:
+    $ref: ./jobs.yaml#/paths/~1api~1v1~1jobs~1summary
+  /api/v1/jobs/{jobId}:
+    $ref: ./jobs.yaml#/paths/~1api~1v1~1jobs~1{jobId}
+  /api/v1/jobs:batchGet:
+    $ref: ./jobs.yaml#/paths/~1api~1v1~1jobs:batchGet
+  /api/v1/jobs/{jobId}:cancel:
+    $ref: ./jobs.yaml#/paths/~1api~1v1~1jobs~1{jobId}:cancel
+  /api/v1/policy:
+    $ref: ./policy.yaml#/paths/~1api~1v1~1policy
+  /api/v1/policy/versions:
+    $ref: ./policy.yaml#/paths/~1api~1v1~1policy~1versions
+  /api/v1/policy:preview:
+    $ref: ./policy.yaml#/paths/~1api~1v1~1policy:preview
+  /api/v1/usage/summary:
+    $ref: ./usage.yaml#/paths/~1api~1v1~1usage~1summary
+  /api/v1/usage/timeline:
+    $ref: ./usage.yaml#/paths/~1api~1v1~1usage~1timeline
+  /api/v1/usage/breakdown:
+    $ref: ./usage.yaml#/paths/~1api~1v1~1usage~1breakdown
+  /api/v1/quality/checks:
+    $ref: ./quality.yaml#/paths/~1api~1v1~1quality~1checks
+  /api/v1/requests:
+    $ref: ./requests.yaml#/paths/~1api~1v1~1requests
+  /api/v1/requests/{requestId}:
+    $ref: ./requests.yaml#/paths/~1api~1v1~1requests~1{requestId}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+
+  headers:
+    RetryAfter:
+      description: Minimum delay before retrying, in seconds.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+
+  parameters:
+    ModerationId:
+      name: moderationId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/UUID"
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/UUID"
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._:-]{1,128}$"
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._:-]{1,128}$"
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Required policy ETag (such as `"policy-1"`, or weak `W/"policy-1"` when downgraded by a proxy). Returns 428 PRECONDITION_REQUIRED when omitted and 412 POLICY_VERSION_CONFLICT when stale.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    From:
+      name: from
+      in: query
+      required: true
+      description: Inclusive start timestamp in RFC 3339 format with timezone offset.
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      required: true
+      description: Exclusive end timestamp in RFC 3339 format with timezone offset.
+      schema:
+        type: string
+        format: date-time
+    Caller:
+      name: caller_id
+      in: query
+      schema:
+        $ref: "#/components/schemas/UUID"
+    Modality:
+      name: modality
+      in: query
+      schema:
+        $ref: "#/components/schemas/Modality"
+    Revision:
+      name: revision
+      in: query
+      schema:
+        $ref: "#/components/schemas/Identifier"
+    AsOf:
+      name: as_of
+      in: query
+      schema:
+        type: string
+        format: date-time
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+    Bucket:
+      name: bucket
+      in: query
+      required: true
+      schema:
+        type: string
+        enum:
+          - hour
+          - day
+    Outcome:
+      name: outcome
+      in: query
+      schema:
+        $ref: "#/components/schemas/Outcome"
+    CheckType:
+      name: type
+      in: query
+      schema:
+        $ref: "#/components/schemas/CheckType"
+    CheckID:
+      name: check_id
+      in: query
+      schema:
+        $ref: "#/components/schemas/RuleID"
+    CheckVersion:
+      name: check_version
+      in: query
+      schema:
+        $ref: "#/components/schemas/Identifier"
+    CheckVerdict:
+      name: check_verdict
+      in: query
+      schema:
+        $ref: "#/components/schemas/Verdict"
+    VerdictFilter:
+      name: verdict
+      in: query
+      schema:
+        $ref: "#/components/schemas/Verdict"
+    Review:
+      name: review
+      in: query
+      schema:
+        type: string
+        enum:
+          - reviewed
+          - unreviewed
+          - false_positive
+          - false_negative
+          - resolved_uncertain
+    ErrorCode:
+      name: error_code
+      in: query
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 80
+
+  schemas:
+    UUID:
+      type: string
+      format: uuid
+    Identifier:
+      type: string
+      minLength: 1
+      maxLength: 128
+    Count:
+      type: integer
+      format: int64
+      minimum: 0
+    Version:
+      type: integer
+      format: int64
+      minimum: 1
+    RuleID:
+      type: string
+      pattern: "^[a-z][a-z0-9_]{0,47}$"
+
+    Category:
+      type: string
+      enum:
+        - spam
+        - fraud
+        - harassment
+        - privacy
+        - sexual
+        - violence
+        - hate
+        - offensive
+    Signal:
+      type: string
+      enum:
+        - payment_request
+        - credential_request
+        - contact_details
+        - promotion
+        - engagement_request
+        - group_reference
+        - direct_insult
+        - quoted_content
+    CheckType:
+      type: string
+      enum:
+        - categories
+        - rules
+        - signals
+    Modality:
+      type: string
+      enum:
+        - text
+        - image
+    AssessmentSource:
+      type: string
+      enum:
+        - sync
+        - async
+    Verdict:
+      type: string
+      enum:
+        - match
+        - no_match
+        - uncertain
+    UncertaintyReason:
+      type: string
+      enum:
+        - missing_context
+        - external_fact
+        - ambiguous_evidence
+    Severity:
+      type: string
+      enum:
+        - low
+        - medium
+        - high
+        - unrated
+    SensitivityLevel:
+      type: string
+      enum:
+        - low
+        - medium
+        - high
+    Priority:
+      type: string
+      enum:
+        - none
+        - normal
+        - urgent
+    Outcome:
+      type: string
+      enum:
+        - completed
+        - replayed
+        - rejected
+        - failed
+    JobState:
+      type: string
+      enum:
+        - queued
+        - running
+        - succeeded
+        - failed
+        - canceled
+    BatchJobState:
+      type: string
+      enum:
+        - queued
+        - running
+        - succeeded
+        - failed
+        - canceled
+        - not_found
+    JobFailureReason:
+      type: string
+      enum:
+        - INVALID_MEDIA
+        - INPUT_TOO_LARGE
+        - UNSUPPORTED_MEDIA
+        - AUTHORIZATION_REVOKED
+        - ASSESSMENT_UNAVAILABLE
+        - DEADLINE_EXCEEDED
+    Expected:
+      type: string
+      enum:
+        - match
+        - no_match
+    FeedbackReason:
+      type: string
+      enum:
+        - quoted_content
+        - missing_context
+        - rule_exception
+        - misclassification
+        - confirmed
+        - other
+    SampleStatus:
+      type: string
+      enum:
+        - none
+        - candidate
+        - eligible
+        - excluded
+
+    SensitivityMap:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/SensitivityLevel"
+
+    TextPart:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - text
+      properties:
+        type:
+          type: string
+          enum:
+            - text
+        text:
+          type: string
+          minLength: 1
+    ImagePart:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - media_type
+        - data
+      properties:
+        type:
+          type: string
+          enum:
+            - image
+        media_type:
+          type: string
+          enum:
+            - image/png
+            - image/jpeg
+        data:
+          type: string
+          minLength: 4
+          maxLength: 11184812
+    Part:
+      oneOf:
+        - $ref: "#/components/schemas/TextPart"
+        - $ref: "#/components/schemas/ImagePart"
+      discriminator:
+        propertyName: type
+        mapping:
+          text: "#/components/schemas/TextPart"
+          image: "#/components/schemas/ImagePart"
+    Parts:
+      type: array
+      minItems: 1
+      maxItems: 8
+      items:
+        $ref: "#/components/schemas/Part"
+    InputValue:
+      oneOf:
+        - type: string
+          minLength: 1
+        - $ref: "#/components/schemas/Parts"
+
+    ContentInput:
+      type: object
+      additionalProperties: false
+      required:
+        - input
+      properties:
+        input:
+          $ref: "#/components/schemas/InputValue"
+        context:
+          $ref: "#/components/schemas/InputValue"
+        categories:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Category"
+        signals:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Signal"
+        rules:
+          type: object
+          maxProperties: 16
+          additionalProperties:
+            type: string
+            minLength: 1
+            maxLength: 500
+
+    Check:
+      type: object
+      additionalProperties: false
+      required:
+        - verdict
+      properties:
+        verdict:
+          $ref: "#/components/schemas/Verdict"
+        severity:
+          $ref: "#/components/schemas/Severity"
+        uncertainty_reason:
+          $ref: "#/components/schemas/UncertaintyReason"
+        input_indices:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: integer
+            minimum: 0
+            maximum: 7
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+
+    MediaUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - images
+      properties:
+        images:
+          $ref: "#/components/schemas/Count"
+
+    Feedback:
+      type: object
+      additionalProperties: false
+      required:
+        - expected
+        - updated_at
+        - sample_status
+      properties:
+        expected:
+          $ref: "#/components/schemas/Expected"
+        reason:
+          $ref: "#/components/schemas/FeedbackReason"
+        updated_at:
+          type: string
+          format: date-time
+        sample_status:
+          $ref: "#/components/schemas/SampleStatus"
+
+    EvaluatedCheck:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - check_id
+        - check_version
+        - result
+      properties:
+        type:
+          $ref: "#/components/schemas/CheckType"
+        check_id:
+          $ref: "#/components/schemas/RuleID"
+        check_version:
+          $ref: "#/components/schemas/Identifier"
+        result:
+          $ref: "#/components/schemas/Check"
+        feedback:
+          $ref: "#/components/schemas/Feedback"
+
+    EnablementStatus:
+      $ref: ./enablement.yaml#/components/schemas/EnablementStatus
+    EnablementResource:
+      $ref: ./enablement.yaml#/components/schemas/EnablementResource
+    ModerationRequest:
+      $ref: ./moderations.yaml#/components/schemas/ModerationRequest
+    Moderation:
+      $ref: ./moderations.yaml#/components/schemas/Moderation
+    FeedbackSampleInput:
+      $ref: ./moderations.yaml#/components/schemas/FeedbackSampleInput
+    FeedbackInput:
+      $ref: ./moderations.yaml#/components/schemas/FeedbackInput
+    ModerationDetail:
+      $ref: ./moderations.yaml#/components/schemas/ModerationDetail
+    JobSubmission:
+      $ref: ./jobs.yaml#/components/schemas/JobSubmission
+    JobReceipt:
+      $ref: ./jobs.yaml#/components/schemas/JobReceipt
+    JobAssessment:
+      $ref: ./jobs.yaml#/components/schemas/JobAssessment
+    JobFailure:
+      $ref: ./jobs.yaml#/components/schemas/JobFailure
+    Job:
+      $ref: ./jobs.yaml#/components/schemas/Job
+    BatchJobItem:
+      $ref: ./jobs.yaml#/components/schemas/BatchJobItem
+    BatchGetJobsRequest:
+      $ref: ./jobs.yaml#/components/schemas/BatchGetJobsRequest
+    BatchGetJobsResponse:
+      $ref: ./jobs.yaml#/components/schemas/BatchGetJobsResponse
+    JobListItem:
+      $ref: ./jobs.yaml#/components/schemas/JobListItem
+    JobPage:
+      $ref: ./jobs.yaml#/components/schemas/JobPage
+    JobSummary:
+      $ref: ./jobs.yaml#/components/schemas/JobSummary
+    PolicySettings:
+      $ref: ./policy.yaml#/components/schemas/PolicySettings
+    Policy:
+      $ref: ./policy.yaml#/components/schemas/Policy
+    PolicyVersionPage:
+      $ref: ./policy.yaml#/components/schemas/PolicyVersionPage
+    PolicyPreviewRequest:
+      $ref: ./policy.yaml#/components/schemas/PolicyPreviewRequest
+    PolicyPreviewResponse:
+      $ref: ./policy.yaml#/components/schemas/PolicyPreviewResponse
+    Usage:
+      $ref: ./usage.yaml#/components/schemas/Usage
+    AssessmentTotals:
+      $ref: ./usage.yaml#/components/schemas/AssessmentTotals
+    UsageSummary:
+      $ref: ./usage.yaml#/components/schemas/UsageSummary
+    UsageBucket:
+      $ref: ./usage.yaml#/components/schemas/UsageBucket
+    UsageTimeline:
+      $ref: ./usage.yaml#/components/schemas/UsageTimeline
+    UsageGroup:
+      $ref: ./usage.yaml#/components/schemas/UsageGroup
+    UsageBreakdown:
+      $ref: ./usage.yaml#/components/schemas/UsageBreakdown
+    CheckQuality:
+      $ref: ./quality.yaml#/components/schemas/CheckQuality
+    QualityPage:
+      $ref: ./quality.yaml#/components/schemas/QualityPage
+    Attempt:
+      $ref: ./requests.yaml#/components/schemas/Attempt
+    RequestPage:
+      $ref: ./requests.yaml#/components/schemas/RequestPage
+    RequestDetail:
+      $ref: ./requests.yaml#/components/schemas/RequestDetail

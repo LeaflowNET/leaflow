@@ -1,12 +1,12 @@
 # Leaflow OKData API (v1)
 
-Public social, creator, advertising, and e-commerce data across 30 platforms for Leaflow projects, with resource-oriented reads, structured searches, project authentication, and idempotent usage reporting.
+Public social, creator, advertising, e-commerce, business, media, news, and AI search data across 74 platforms for Leaflow projects, with resource-oriented reads, structured searches, project authentication, and idempotent usage reporting.
 
 ## Structure
 
-- `openapi.yaml` — Entry point (`https://okdata.leaflow.cloud`), management/discovery/request-history operations, and `$ref` index of all 30 platforms.
+- `openapi.yaml` — Entry point (`https://okdata.leaflow.cloud`), management/discovery/request-history operations, and `$ref` index of all 74 platforms.
 - `common.yaml` — Shared management resources, `ResultMetadata`, `DataCursorPagination`, `View`, `Fields`, `IdempotencyKey`, `MissingItem`, and platform `Error` envelope.
-- `models/*.yaml` — Shared canonical domain schemas across all platforms (`social`, `commerce`, `ads`, `live`, `creator`).
+- `models/*.yaml` — Shared canonical domain schemas across all platforms (`social`, `commerce`, `ads`, `live`, `creator`, `business`, `discovery`, `marketplace`, `media`).
 - `platforms/*.yaml` — Platform-specific resource paths, typed `GET` parameters, and `QUERY` request schemas.
 - `catalogue.json` — Synchronized machine-readable operation index (without supplier costs).
 

@@ -1,0 +1,204 @@
+paths:
+  /api/v1/enablement:
+    get:
+      operationId: get-enablement
+      tags:
+        - Enablement
+      summary: Get project Content Moderation enablement status
+      description: |-
+        Returns the current activation state, Billing subscription linkage, and data improvement setting of Content
+        Moderation for the authenticated project. Read-only operation available to any member of the project.
+      responses:
+        "200":
+          description: Current project enablement state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-enablement
+      tags:
+        - Enablement
+      summary: Enable Content Moderation for the project
+      description: |-
+        Requires `moderation:enablement.create`. Initiates Content Moderation enablement for the authenticated project
+        by creating a zero-upfront Billing Checkout Session under the project's billing account. Returns `202` with
+        `status: pending` and `checkout_session_id`; the enablement becomes `active` once checkout completes and
+        Billing accepts the order. Returns `409` (`ENABLEMENT_ALREADY_EXISTS`) when already pending, active, or
+        suspended.
+      responses:
+        "202":
+          description: Enablement initiated with an open Billing Checkout Session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEnablementResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-enablement
+      tags:
+        - Enablement
+      summary: Update project data improvement settings
+      description: |-
+        Requires `moderation:enablement.create`. Updates the project's data improvement mode while Content Moderation
+        is active. Defaults to `none` (zero raw-content retention). Switching to `project_private` permits storing
+        explicitly consented feedback samples solely for project-isolated calibration. Switching to `platform_opt_in`
+        additionally permits privacy-scrubbed, de-identified text edge cases to contribute to platform quality evaluation.
+        Switching back to `none` immediately removes any stored project calibration samples.
+        Returns `403` (`ENABLEMENT_REQUIRED`) when inactive and `403` (`ENABLEMENT_SUSPENDED`) when suspended.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEnablementRequest"
+      responses:
+        "200":
+          description: Updated project enablement state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-enablement
+      tags:
+        - Enablement
+      summary: Disable Content Moderation for the project
+      description: |-
+        Requires `moderation:enablement.create`. Immediately disables an active Content Moderation enablement and
+        cancels its Billing subscription. New synchronous assessments and asynchronous job submissions return
+        `403` (`ENABLEMENT_REQUIRED`), while existing history, analytics, policy, feedback, and job cancellation
+        endpoints remain accessible. Returns `403` (`ENABLEMENT_SUSPENDED`) when suspended by platform operations
+        and `409` (`ENABLEMENT_NOT_ENABLED`) when not currently active.
+      responses:
+        "200":
+          description: Disabled project enablement state and optional Billing cancellation identifier.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteEnablementResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+components:
+  schemas:
+    EnablementStatus:
+      type: string
+      enum:
+        - inactive
+        - pending
+        - active
+        - suspended
+        - failed
+    EnablementFailureReason:
+      type: string
+      enum:
+        - checkout_expired
+        - order_declined
+        - order_canceled
+        - order_expired
+    DataImprovementMode:
+      type: string
+      description: Project-level data retention and quality improvement preference.
+      enum:
+        - none
+        - project_private
+        - platform_opt_in
+    UpdateEnablementRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - data_improvement_mode
+      properties:
+        data_improvement_mode:
+          $ref: "#/components/schemas/DataImprovementMode"
+    EnablementResource:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          $ref: "#/components/schemas/EnablementStatus"
+        failure_reason:
+          type:
+            - string
+            - "null"
+          enum:
+            - checkout_expired
+            - order_declined
+            - order_canceled
+            - order_expired
+            - null
+        plan_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        checkout_session_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        subscription_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        activated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        ended_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        data_improvement_mode:
+          $ref: "#/components/schemas/DataImprovementMode"
+        data_improvement_updated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    CreateEnablementResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - enablement
+        - checkout_session_id
+      properties:
+        enablement:
+          $ref: "#/components/schemas/EnablementResource"
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+    DeleteEnablementResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - enablement
+      properties:
+        enablement:
+          $ref: "#/components/schemas/EnablementResource"
+        cancellation_id:
+          type:
+            - string
+            - "null"
+          format: uuid

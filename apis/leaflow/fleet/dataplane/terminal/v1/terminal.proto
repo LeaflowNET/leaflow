@@ -33,10 +33,11 @@ option go_package = "github.com/leaflowapis/leaflow-go/fleet/dataplane/terminal/
 // Channel type "leaflow.fleet.dataplane.terminal.v1", lane "interactive": opened by the
 // participant, one per view of the terminal. The participant sends
 // ClientMessage, starting with TerminalAttach; the session answers
-// TerminalAttached, or an error and closes the channel, then sends the output
-// from that offset on. Closing the channel only detaches; the shell keeps
-// running. When the shell exits, the session sends TerminalExit on every
-// channel, closes them and ends.
+// TerminalAttached, or an error and closes the channel, then optionally sends
+// TerminalSnapshot frames restoring the current screen state, and then sends
+// live TerminalOutput from TerminalAttached.offset on. Closing the channel
+// only detaches; the shell keeps running. When the shell exits, the session
+// sends TerminalExit on every channel, closes them and ends.
 //
 // Bytes. Input and output are raw bytes: keys, committed text, pastes and
 // terminal mouse reports go in as TerminalInput, answers to terminal queries
@@ -55,8 +56,8 @@ option go_package = "github.com/leaflowapis/leaflow-go/fleet/dataplane/terminal/
 // the one that last sent TerminalInput, or the earliest attached while none of
 // them has. Output from before a participant attached may hold queries whose
 // program has had its answer or has ended: the participant sends none of the
-// answers its terminal gives while it applies the output from
-// TerminalAttached.offset up to TerminalAttached.replay_end.
+// answers its terminal gives while it applies TerminalSnapshot frames or the
+// output from TerminalAttached.offset up to TerminalAttached.replay_end.
 //
 // Pacing. Several participants may attach to the terminal and all may type;
 // each sees what the others type as the shell echoes it. The session stops
@@ -102,6 +103,10 @@ message ServerMessage {
     // attached as the session admits, INVALID_ARGUMENT for an offset beyond
     // the output, or NOT_FOUND once the shell has exited. The only message.
     google.rpc.Status error = 5;
+    // Screen state snapshot sent immediately after TerminalAttached and before
+    // live TerminalOutput when the session restores the current screen state
+    // instead of replaying raw output bytes. Does not advance the stream offset.
+    TerminalSnapshot snapshot = 6;
   }
 }
 
@@ -112,22 +117,27 @@ message TerminalAttach {
   // The participant's terminal answers terminal queries in the output, and
   // the participant sends those answers as TerminalAnswer.
   bool answers_queries = 2;
+  // The participant understands TerminalSnapshot frames and prefers restoring
+  // from a serialized screen state snapshot when attaching from the beginning
+  // of an alternate screen or from an offset that is no longer kept.
+  bool accepts_snapshot = 3;
 }
 
 // Where the output that follows starts.
 message TerminalAttached {
-  // The offset of the first output that follows: the requested one when it
-  // is still kept, otherwise the current end, and nothing is replayed.
+  // The offset of the first TerminalOutput that follows: the requested one when
+  // it is still kept and replayed, otherwise the current end.
   uint64 offset = 1;
-  // The requested offset is no longer kept. The participant resets its terminal
-  // (ECMA-48 RIS) before applying what follows, and the session makes the
+  // The participant resets its terminal (ECMA-48 RIS) before applying any
+  // TerminalSnapshot frames and TerminalOutput that follow. When the
+  // participant did not set accepts_snapshot, the session also makes the
   // program redraw by changing the size and back (SIGWINCH).
   bool reset = 2;
   // The size the terminal has now.
   TerminalSize size = 3;
   // The end of the output when the participant attached: the output from
   // offset up to here is replayed, what follows is new. Equal to offset when
-  // nothing is replayed.
+  // no raw output bytes are replayed.
   uint64 replay_end = 4;
 }
 
@@ -145,6 +155,15 @@ message TerminalAnswer {
 
 // Output of the terminal.
 message TerminalOutput {
+  // The bytes, at most 64 KiB.
+  bytes data = 1;
+}
+
+// A chunk of serialized terminal screen state (VT/ANSI sequences) sent on
+// attach before live TerminalOutput resumes at TerminalAttached.offset.
+// Does not advance the output stream offset; queries must not be answered
+// while applying it.
+message TerminalSnapshot {
   // The bytes, at most 64 KiB.
   bytes data = 1;
 }
@@ -172,6 +191,7 @@ message TerminalExit {
     // in the form "name@domain" ("exit-signal").
     string signal_name = 2;
   }
+
   // The signal dumped core.
   bool core_dumped = 3;
 }

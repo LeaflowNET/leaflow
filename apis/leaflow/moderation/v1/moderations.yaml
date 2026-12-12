@@ -1,0 +1,242 @@
+paths:
+  /api/v1/moderations:
+    post:
+      operationId: create-moderation
+      tags:
+        - Moderation
+      summary: Assess one multimodal item synchronously
+      description: |-
+        Requires `moderation:content.check` (plus `moderation:policy.override` when supplying `sensitivity`).
+        By default (`grade: true`), applies the project's active policy to grade matched built-in categories
+        and compute `review_priority`. Pass `grade: false` to skip harm grading.
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/IdempotencyKeyOptional
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModerationRequest"
+      responses:
+        "200":
+          description: Completed assessment (or idempotent replay).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Moderation"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/moderations/{moderationId}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ModerationId
+    get:
+      operationId: get-moderation
+      tags:
+        - Moderation
+      summary: Inspect one retained assessment and its current human feedback
+      description: |-
+        Own assessments require `moderation:content.check`. Project-wide inspection requires `moderation:requests.read`.
+        Available for 30 days after completion. Never returns raw input or custom rule text.
+      responses:
+        "200":
+          description: Retained assessment detail with latest human labels.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModerationDetail"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/moderations/{moderationId}/feedback/{type}/{checkId}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ModerationId
+      - name: type
+        in: path
+        required: true
+        schema:
+          $ref: ./openapi.yaml#/components/schemas/CheckType
+      - name: checkId
+        in: path
+        required: true
+        schema:
+          $ref: ./openapi.yaml#/components/schemas/RuleID
+    put:
+      operationId: put-check-feedback
+      tags:
+        - Moderation
+      summary: Record or replace the current human label for one check
+      description: |-
+        Requires `moderation:feedback.write`, plus `moderation:feedback.manage` when reviewing another caller's
+        assessment in the same project, and `moderation:samples.write` when attaching an explicitly consented sample.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackInput"
+      responses:
+        "200":
+          description: Latest effective human label.
+          content:
+            application/json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/Feedback
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-check-feedback
+      tags:
+        - Moderation
+      summary: Withdraw a human label and disable any associated sample
+      description: |-
+        Requires `moderation:feedback.write` (and `moderation:feedback.manage` for another caller's assessment).
+        Idempotent on retained assessments.
+      responses:
+        "204":
+          description: Label and sample removed.
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+components:
+  schemas:
+    ModerationRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - input
+      properties:
+        input:
+          $ref: ./openapi.yaml#/components/schemas/InputValue
+        context:
+          $ref: ./openapi.yaml#/components/schemas/InputValue
+        categories:
+          type: array
+          maxItems: 8
+          items:
+            $ref: ./openapi.yaml#/components/schemas/Category
+        signals:
+          type: array
+          maxItems: 8
+          items:
+            $ref: ./openapi.yaml#/components/schemas/Signal
+        rules:
+          type: object
+          maxProperties: 16
+          additionalProperties:
+            type: string
+            minLength: 1
+            maxLength: 500
+        grade:
+          type: boolean
+          default: true
+          description: Grade matched built-in categories and compute review_priority using project policy.
+        sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+          description: Optional sparse sensitivity overrides (requires moderation:policy.override and enabled project policy).
+
+    Moderation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - revision
+        - verdict
+        - categories
+        - rules
+      properties:
+        id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        revision:
+          $ref: ./openapi.yaml#/components/schemas/Identifier
+        verdict:
+          $ref: ./openapi.yaml#/components/schemas/Verdict
+        review_priority:
+          $ref: ./openapi.yaml#/components/schemas/Priority
+        policy_version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        effective_sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+        categories:
+          type: object
+          additionalProperties:
+            $ref: ./openapi.yaml#/components/schemas/Check
+        rules:
+          type: object
+          additionalProperties:
+            $ref: ./openapi.yaml#/components/schemas/Check
+        signals:
+          type: object
+          additionalProperties:
+            $ref: ./openapi.yaml#/components/schemas/Check
+
+    FeedbackSampleInput:
+      type: object
+      additionalProperties: false
+      required:
+        - consent
+        - request
+      properties:
+        consent:
+          type: boolean
+        request:
+          $ref: ./openapi.yaml#/components/schemas/ContentInput
+
+    FeedbackInput:
+      type: object
+      additionalProperties: false
+      required:
+        - expected
+      properties:
+        expected:
+          $ref: ./openapi.yaml#/components/schemas/Expected
+        reason:
+          $ref: ./openapi.yaml#/components/schemas/FeedbackReason
+        sample:
+          $ref: "#/components/schemas/FeedbackSampleInput"
+
+    ModerationDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - source
+        - caller_id
+        - completed_at
+        - revision
+        - verdict
+        - modalities
+        - media
+        - checks
+      properties:
+        id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        source:
+          $ref: ./openapi.yaml#/components/schemas/AssessmentSource
+        caller_id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        completed_at:
+          type: string
+          format: date-time
+        revision:
+          $ref: ./openapi.yaml#/components/schemas/Identifier
+        rubric:
+          type: string
+        policy_version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        effective_sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+        verdict:
+          $ref: ./openapi.yaml#/components/schemas/Verdict
+        review_priority:
+          $ref: ./openapi.yaml#/components/schemas/Priority
+        modalities:
+          type: array
+          items:
+            $ref: ./openapi.yaml#/components/schemas/Modality
+        media:
+          $ref: ./openapi.yaml#/components/schemas/MediaUsage
+        checks:
+          type: array
+          items:
+            $ref: ./openapi.yaml#/components/schemas/EvaluatedCheck

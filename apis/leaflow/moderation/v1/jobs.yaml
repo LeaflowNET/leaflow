@@ -1,0 +1,437 @@
+paths:
+  /api/v1/jobs:
+    post:
+      operationId: create-job
+      tags:
+        - Jobs
+      summary: Durably accept one content revision for asynchronous moderation
+      description: |-
+        Requires `moderation:content.check` (plus `moderation:policy.override` when supplying `sensitivity`).
+        Freezes service revision, harm rubric, project policy version, and effective sensitivity upon acceptance.
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/IdempotencyKeyRequired
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobSubmission"
+      responses:
+        "202":
+          description: First durable acceptance.
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+            Retry-After:
+              $ref: ./openapi.yaml#/components/headers/RetryAfter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobReceipt"
+        "200":
+          description: Idempotent replay of the original immutable receipt.
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobReceipt"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    get:
+      operationId: list-jobs
+      tags:
+        - Jobs
+      summary: Browse project asynchronous jobs by acceptance time
+      description: |-
+        Requires `moderation:requests.read`. Range and lookback up to 30 days. Ordered newest first,
+        paginated with opaque cursors.
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/From
+        - $ref: ./openapi.yaml#/components/parameters/To
+        - $ref: ./openapi.yaml#/components/parameters/Caller
+        - $ref: ./openapi.yaml#/components/parameters/Modality
+        - $ref: ./openapi.yaml#/components/parameters/AsOf
+        - $ref: ./openapi.yaml#/components/parameters/Limit
+        - $ref: ./openapi.yaml#/components/parameters/Cursor
+        - name: status
+          in: query
+          schema:
+            $ref: ./openapi.yaml#/components/schemas/JobState
+        - name: review_priority
+          in: query
+          schema:
+            $ref: ./openapi.yaml#/components/schemas/Priority
+        - name: policy_version
+          in: query
+          schema:
+            $ref: ./openapi.yaml#/components/schemas/Version
+      responses:
+        "200":
+          description: Project jobs page at the stated analytics snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobPage"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/jobs/summary:
+    get:
+      operationId: get-job-summary
+      tags:
+        - Jobs
+      summary: Inspect asynchronous queue health, backlog age and latency percentiles
+      description: Requires `moderation:analytics.read`. Accepted cohort in `[from, to)` up to 30 days.
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/From
+        - $ref: ./openapi.yaml#/components/parameters/To
+        - $ref: ./openapi.yaml#/components/parameters/Caller
+        - $ref: ./openapi.yaml#/components/parameters/Modality
+        - $ref: ./openapi.yaml#/components/parameters/AsOf
+      responses:
+        "200":
+          description: Queue health and latency quantiles at the stated snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSummary"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/jobs/{jobId}:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/JobId
+    get:
+      operationId: get-job
+      tags:
+        - Jobs
+      summary: Read the current state of one asynchronous job
+      description: Own jobs require `moderation:content.check`; project-wide access requires `moderation:requests.read`.
+      responses:
+        "200":
+          description: Current job state and assessment result if succeeded.
+          headers:
+            Retry-After:
+              description: Present only for queued or running jobs.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/jobs:batchGet:
+    post:
+      operationId: batch-get-jobs
+      tags:
+        - Jobs
+      summary: Read up to 100 caller-owned jobs with optional long polling
+      description: |-
+        Requires `moderation:content.check`. Returns entries in request order. Unknown, expired, or unauthorized
+        IDs return `status: not_found` without revealing existence. Re-verifies token and grant after waiting.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchGetJobsRequest"
+      responses:
+        "200":
+          description: Current job state or opaque `not_found` entry for each requested ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchGetJobsResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/jobs/{jobId}:cancel:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/JobId
+    post:
+      operationId: cancel-job
+      tags:
+        - Jobs
+      summary: Cancel a pending job
+      description: |-
+        Callers cancel their own pending jobs with `moderation:content.check`. Project administrators with
+        `moderation:jobs.manage` can cancel any pending job in the project. Idempotent once canceled; returns
+        409 `JOB_ALREADY_FINISHED` if already succeeded or failed.
+      responses:
+        "200":
+          description: Canceled terminal job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+components:
+  schemas:
+    JobSubmission:
+      type: object
+      additionalProperties: false
+      required:
+        - content
+      properties:
+        reference:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        content:
+          $ref: ./openapi.yaml#/components/schemas/ContentInput
+        sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+
+    JobReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - accepted_at
+        - deadline_at
+        - revision
+        - policy_version
+        - effective_sensitivity
+      properties:
+        id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        reference:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        accepted_at:
+          type: string
+          format: date-time
+        deadline_at:
+          type: string
+          format: date-time
+        revision:
+          $ref: ./openapi.yaml#/components/schemas/Identifier
+        policy_version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        effective_sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+
+    JobAssessment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - verdict
+        - review_priority
+        - categories
+        - rules
+      properties:
+        id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        verdict:
+          $ref: ./openapi.yaml#/components/schemas/Verdict
+        review_priority:
+          $ref: ./openapi.yaml#/components/schemas/Priority
+        categories:
+          type: object
+          additionalProperties:
+            $ref: ./openapi.yaml#/components/schemas/Check
+        rules:
+          type: object
+          additionalProperties:
+            $ref: ./openapi.yaml#/components/schemas/Check
+        signals:
+          type: object
+          additionalProperties:
+            $ref: ./openapi.yaml#/components/schemas/Check
+
+    JobFailure:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+        - resubmittable
+      properties:
+        reason:
+          $ref: ./openapi.yaml#/components/schemas/JobFailureReason
+        resubmittable:
+          type: boolean
+
+    Job:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - accepted_at
+        - deadline_at
+        - revision
+        - policy_version
+        - effective_sensitivity
+        - status
+      properties:
+        id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        reference:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        accepted_at:
+          type: string
+          format: date-time
+        deadline_at:
+          type: string
+          format: date-time
+        revision:
+          $ref: ./openapi.yaml#/components/schemas/Identifier
+        policy_version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        effective_sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+        status:
+          $ref: ./openapi.yaml#/components/schemas/JobState
+        finished_at:
+          type: string
+          format: date-time
+        result:
+          $ref: "#/components/schemas/JobAssessment"
+        error:
+          $ref: "#/components/schemas/JobFailure"
+
+    BatchJobItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+      properties:
+        id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        status:
+          $ref: ./openapi.yaml#/components/schemas/BatchJobState
+        reference:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        accepted_at:
+          type: string
+          format: date-time
+        deadline_at:
+          type: string
+          format: date-time
+        revision:
+          $ref: ./openapi.yaml#/components/schemas/Identifier
+        policy_version:
+          $ref: ./openapi.yaml#/components/schemas/Version
+        effective_sensitivity:
+          $ref: ./openapi.yaml#/components/schemas/SensitivityMap
+        finished_at:
+          type: string
+          format: date-time
+        result:
+          $ref: "#/components/schemas/JobAssessment"
+        error:
+          $ref: "#/components/schemas/JobFailure"
+
+    BatchGetJobsRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - ids
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: ./openapi.yaml#/components/schemas/UUID
+        wait_seconds:
+          type: integer
+          minimum: 0
+          maximum: 20
+          default: 0
+
+    BatchGetJobsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchJobItem"
+
+    JobListItem:
+      type: object
+      additionalProperties: false
+      required:
+        - job
+        - caller_id
+        - modalities
+      properties:
+        job:
+          $ref: "#/components/schemas/Job"
+        caller_id:
+          $ref: ./openapi.yaml#/components/schemas/UUID
+        modalities:
+          type: array
+          items:
+            $ref: ./openapi.yaml#/components/schemas/Modality
+
+    JobPage:
+      type: object
+      additionalProperties: false
+      required:
+        - as_of
+        - items
+      properties:
+        as_of:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobListItem"
+        next_cursor:
+          type: string
+
+    JobSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - as_of
+        - accepted
+        - queued
+        - running
+        - succeeded
+        - failed
+        - canceled
+        - normal
+        - urgent
+      properties:
+        as_of:
+          type: string
+          format: date-time
+        accepted:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        queued:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        running:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        succeeded:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        failed:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        canceled:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        normal:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        urgent:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        oldest_queued_ms:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        acceptance_p95_ms:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        first_wait_p95_ms:
+          $ref: ./openapi.yaml#/components/schemas/Count
+        completion_p95_ms:
+          $ref: ./openapi.yaml#/components/schemas/Count

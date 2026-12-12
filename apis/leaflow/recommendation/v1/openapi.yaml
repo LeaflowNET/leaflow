@@ -1,0 +1,1669 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Recommendation API
+  version: 1.0.0
+  description: |-
+    Project-scoped recommendations for application backends. Each project is an isolated tenant that may
+    manage one or more datasets. Viewer and item identifiers belong to the calling application.
+
+    ## Authentication & Authorization
+
+    Every request carries an IAM scoped token (`bearerAuth`). The owning project is determined by the token.
+    Enable Recommendation once per project (`recommendation:enablement.create`) before managing datasets or serving feeds.
+    - `recommendation:enablement.create` — enable or disable Recommendation for the project.
+    - `recommendation:dataset.read` — list, query, inspect datasets, items, models, training jobs, and metrics.
+    - `recommendation:dataset.manage` — create, update, and delete datasets.
+    - `recommendation:item.write` — synchronize single or batched items.
+    - `recommendation:feed.serve` — request recommendation pages and record interaction feedback.
+    - `recommendation:model.train` — schedule training jobs and activate or roll back models.
+
+    ## Error Reasons
+
+    Failures use the shared error envelope. Machine-readable `reason` values include:
+    - `ENABLEMENT_REQUIRED` (403) — Recommendation has not been enabled for the authenticated project.
+    - `ENABLEMENT_SUSPENDED` (403) — Recommendation enablement is suspended for the authenticated project.
+    - `ENABLEMENT_ALREADY_EXISTS` (409) — Recommendation is already pending or active for the project.
+    - `ENABLEMENT_NOT_ENABLED` (409) — Recommendation is not currently active for the project.
+    - `RECOMMENDATION_DATASET_NOT_FOUND` (404) — dataset does not exist in the authenticated project.
+    - `RECOMMENDATION_ITEM_NOT_FOUND` (404) — item does not exist in the dataset.
+    - `RECOMMENDATION_MODEL_NOT_FOUND` (404) — model version does not exist in the dataset.
+    - `RECOMMENDATION_JOB_NOT_FOUND` (404) — training job does not exist in the dataset.
+    - `RECOMMENDATION_REVISION_CONFLICT` (409) — stale dataset or source revision, or conflicting content at the same revision.
+    - `RECOMMENDATION_EVENT_CONFLICT` (409) — event ID reused with a different payload.
+    - `RECOMMENDATION_INVALID_ATTRIBUTION` (400) — invalid, expired, or mismatched attribution token.
+    - `RECOMMENDATION_INVALID_REQUEST` (400) — invalid parameter or request body constraint.
+    - `RECOMMENDATION_ANALYTICS_UNAVAILABLE` (503) — metrics are temporarily unavailable.
+    - `RECOMMENDATION_UNAVAILABLE` (503) — service temporarily unavailable.
+servers:
+  - url: https://recommendation.leaflow.cloud
+    description: Leaflow Cloud Project Recommendation API
+security:
+  - bearerAuth: []
+tags:
+  - name: Enablement
+    description: Project activation and enablement status.
+  - name: Dashboard
+    description: Project overview and interaction metrics.
+  - name: Datasets
+    description: Dataset lifecycle, serving policy configuration, and event metrics.
+  - name: Items
+    description: Item catalog synchronization and inspection.
+  - name: Feeds
+    description: Personalized feed generation, site-wide trending leaderboards, and interaction feedback.
+  - name: Models
+    description: Model training, versions, and activation.
+paths:
+  /api/v1/enablement:
+    get:
+      operationId: get-enablement
+      tags:
+        - Enablement
+      summary: Get Recommendation enablement
+      description: Returns the current project's activation status. Enabling the service is required before managing datasets or serving feeds.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enablement"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-enablement
+      x-leaflow-console-only: true
+      tags:
+        - Enablement
+      summary: Enable Recommendation
+      description: |-
+        Initiates Recommendation enablement for the authenticated project through Billing with no upfront charge.
+        Returns the enablement as `pending` together with an open Checkout Session to complete in Billing; the
+        enablement becomes `active` once checkout completes and Billing accepts the order.
+
+        Refused with 409 `ENABLEMENT_ALREADY_EXISTS` while pending or active, or 403 `ENABLEMENT_SUSPENDED` while
+        suspended. Billing refusals (such as `BILLING_PRICE_UNAVAILABLE`) are returned with Billing's error code.
+      responses:
+        "202":
+          description: The enablement and its Billing Checkout Session were created; the enablement is not active yet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEnablementResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-enablement
+      x-leaflow-console-only: true
+      tags:
+        - Enablement
+      summary: Disable Recommendation
+      description: |-
+        Immediately disables Recommendation for the authenticated project and cancels its Billing subscription.
+        Existing datasets are preserved; API calls are refused until re-enabled. Returns 409 `ENABLEMENT_NOT_ENABLED`
+        if not active, or 403 `ENABLEMENT_SUSPENDED` if suspended.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteEnablementResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/dashboard:
+    get:
+      operationId: get-dashboard
+      tags:
+        - Dashboard
+      summary: Get project dashboard
+      description: |-
+        Returns a project overview covering dataset totals, catalog counts, active models,
+        training activity, interaction metrics over the requested window, and top trending items.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: Aggregation window for interaction metrics. Defaults to `24h`.
+          schema:
+            $ref: "#/components/schemas/DashboardWindow"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dashboard"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets:
+    post:
+      operationId: create-dataset
+      tags:
+        - Datasets
+      summary: Create a dataset
+      description: Creates a new dataset in the authenticated project with a server-assigned UUID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDatasetRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dataset"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    get:
+      operationId: list-datasets
+      tags:
+        - Datasets
+      summary: List datasets
+      description: Lists active datasets owned by the authenticated project, newest first.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatasetList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    query:
+      operationId: query-datasets
+      tags:
+        - Datasets
+      summary: Query datasets
+      description: |-
+        Filters datasets owned by the authenticated project. Different fields combine with AND; values within
+        a list match any member. Each sort field may appear at most once.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatasetQuery"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatasetList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    get:
+      operationId: get-dataset
+      tags:
+        - Datasets
+      summary: Get a dataset
+      description: Returns dataset settings, serving policy, and active model metadata.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dataset"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-dataset
+      tags:
+        - Datasets
+      summary: Update a dataset
+      description: |-
+        Partially updates dataset settings and serving policy. Omitted fields remain unchanged.
+        Supply the current `revision` to guard against concurrent updates (`RECOMMENDATION_REVISION_CONFLICT`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDatasetRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dataset"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-dataset
+      tags:
+        - Datasets
+      summary: Delete a dataset
+      description: |-
+        Deletes the dataset and its associated items, models, and metrics.
+        Supply the current `revision` (`RECOMMENDATION_REVISION_CONFLICT`).
+      parameters:
+        - name: revision
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/items/{itemId}:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ItemId"
+    get:
+      operationId: get-item
+      tags:
+        - Items
+      summary: Get an item
+      description: Returns the current state for a single item, including non-public items.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    put:
+      operationId: sync-item
+      tags:
+        - Items
+      summary: Synchronize an item
+      description: |-
+        Upserts an item. Replaying the same revision with identical fields is idempotent.
+        Sending a stale revision or differing content for the same revision fails with
+        `RECOMMENDATION_REVISION_CONFLICT`. Set `public` to `false` with a higher revision to withdraw.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncItemRequest"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/items:batchSync:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    post:
+      operationId: batch-sync-items
+      tags:
+        - Items
+      summary: Batch synchronize items
+      description: |-
+        Synchronizes up to 100 items in a single atomic request. Each entry follows the same revision
+        and idempotency semantics as `sync-item`. Duplicate `item_id` entries within the same batch are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchSyncItemsRequest"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/trending:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    get:
+      operationId: get-trending
+      tags:
+        - Feeds
+      summary: Get site-wide trending items
+      description: |-
+        Returns the public site-wide (or topic-scoped) leaderboard for the dataset without requiring a
+        viewer session. Supports `hot` (rolling 24-hour unique readers) and `rising` (growth velocity
+        relative to the prior 24-hour window). Non-public and future-dated items are strictly excluded.
+        When `topic` is supplied, results are filtered from the dataset's top 500 trending pool.
+      parameters:
+        - name: type
+          in: query
+          required: false
+          description: Ranking type (`hot` or `rising`). Defaults to `hot`.
+          schema:
+            $ref: "#/components/schemas/TrendingType"
+        - name: topic
+          in: query
+          required: false
+          description: Optional topic filter restricting the leaderboard to a single topic.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of items to return (1-50). Defaults to 20.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrendingList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/feed:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    post:
+      operationId: recommend
+      tags:
+        - Feeds
+      summary: Request a recommendation page
+      description: |-
+        Returns a ranked page of item identifiers for `home`, `next`, or `hot`. Use a stable `session_id`
+        for pagination and rotate it on pull-to-refresh. Pass each item's `attribution_token` back when
+        reporting attributed feedback. Only report impressions once an item becomes visible.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedPage"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/feedback:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    post:
+      operationId: record-feedback
+      tags:
+        - Feeds
+      summary: Record an interaction event
+      description: |-
+        Records a single viewer interaction (`impression`, `click`, `like`, `unlike`, `bookmark`, `share`, `skip`, or `hide`).
+        `id` must be unique within the dataset; replaying an identical payload is idempotent while reusing `id`
+        with a different payload fails with `RECOMMENDATION_EVENT_CONFLICT`. `like` and `unlike` require a
+        strictly increasing `revision` per viewer and item. Optional `dwell_ms` is accepted on `impression`
+        and `click` events. Include `attribution_token` from `recommend` for feed attribution; omit it for
+        organic interactions outside a feed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackRequest"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/feedback:batchRecord:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    post:
+      operationId: batch-record-feedback
+      tags:
+        - Feeds
+      summary: Batch record interaction events
+      description: |-
+        Records up to 100 interaction events in one request. Each event follows the same validation,
+        attribution, and idempotency rules as `record-feedback`. Event `id` values must be distinct
+        within the same batch request (`400 RECOMMENDATION_INVALID_REQUEST` otherwise).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRecordFeedbackRequest"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/training-jobs:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    post:
+      operationId: create-training-job
+      tags:
+        - Models
+      summary: Schedule model training
+      description: |-
+        Schedules an asynchronous training job for the dataset. If a job is already queued or running for
+        this dataset, that active job is returned instead of creating a duplicate.
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrainingJob"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    get:
+      operationId: list-training-jobs
+      tags:
+        - Models
+      summary: List training jobs
+      description: Lists recent training jobs for the dataset, newest first.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrainingJobList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/training-jobs/{jobId}:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/JobId"
+    get:
+      operationId: get-training-job
+      tags:
+        - Models
+      summary: Get a training job
+      description: Returns the current status, timing, produced model version, or failure reason of a training job.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrainingJob"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/models:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    get:
+      operationId: list-models
+      tags:
+        - Models
+      summary: List model versions
+      description: Lists retained model versions for the dataset, newest first.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/active-model:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    put:
+      operationId: activate-model
+      tags:
+        - Models
+      summary: Set active model
+      description: |-
+        Activates a retained model version for personalized ranking, or passes `model_id: null` to revert to
+        baseline ranking. Does not alter dataset serving policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateModelRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dataset"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/stats:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    get:
+      operationId: get-dataset-stats
+      tags:
+        - Datasets
+      summary: Get interaction metrics
+      description: |-
+        Returns deduplicated event and unique viewer counts grouped by event type, scene, and policy.
+        Defaults to the last 24 hours when `from` and `to` are omitted. Maximum window span is 90 days.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: Inclusive UTC window start. Defaults to 24 hours before `to`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Exclusive UTC window end. Defaults to the current time.
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  parameters:
+    DatasetId:
+      name: datasetId
+      in: path
+      required: true
+      description: Dataset UUID.
+      schema:
+        type: string
+        format: uuid
+    ItemId:
+      name: itemId
+      in: path
+      required: true
+      description: Application-scoped item identifier.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      description: Training job UUID.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    EnablementStatus:
+      type: string
+      enum:
+        - inactive
+        - pending
+        - active
+        - suspended
+        - failed
+    Enablement:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - activated_at
+        - ended_at
+      properties:
+        status:
+          $ref: "#/components/schemas/EnablementStatus"
+        plan_id:
+          description:
+            The Billing plan Recommendation is sold under; null when Billing is unavailable. Price enabling it with
+            Billing's `query-quotes`, passing this plan with the `recurring` price type, `metered` usage type, and a
+            quantity of 1.
+          type:
+            - string
+            - "null"
+          format: uuid
+        failure_reason:
+          description:
+            Why the enablement failed; null unless `status` is `failed`. `checkout_expired` means checkout was not
+            completed before its session expired; `order_declined` means Billing did not accept the order;
+            `order_canceled` means the order was withdrawn; `order_expired` means the order expired before completion.
+          type:
+            - string
+            - "null"
+          enum:
+            - checkout_expired
+            - order_declined
+            - order_canceled
+            - order_expired
+            -
+        checkout_session_id:
+          description: The Billing Checkout Session of the latest enablement attempt; null before any enablement.
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          description: The Billing order created when checkout completed; null until checkout completes.
+          type:
+            - string
+            - "null"
+          format: uuid
+        subscription_id:
+          description: The Billing subscription backing this enablement; null until checkout completes.
+          type:
+            - string
+            - "null"
+          format: uuid
+        activated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        ended_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    CreateEnablementResponse:
+      description: The pending enablement and its Billing Checkout Session.
+      type: object
+      additionalProperties: false
+      required:
+        - enablement
+        - checkout_session_id
+        - order_id
+      properties:
+        enablement:
+          $ref: "#/components/schemas/Enablement"
+        checkout_session_id:
+          description: The open Billing Checkout Session to complete in Billing.
+          type: string
+          format: uuid
+        order_id:
+          description: The Billing order created when checkout completes; null until then.
+          type:
+            - string
+            - "null"
+          format: uuid
+    DeleteEnablementResponse:
+      description: The disabled enablement and its Billing cancellation ID.
+      type: object
+      additionalProperties: false
+      required:
+        - enablement
+        - cancellation_id
+      properties:
+        enablement:
+          $ref: "#/components/schemas/Enablement"
+        cancellation_id:
+          description: The Billing cancellation ID started for the subscription, or null if none was created.
+          type:
+            - string
+            - "null"
+          format: uuid
+    ServingPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        fresh_every:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 50
+          description: Reserve every Nth home position for a recently published item. Zero disables exploration.
+        author_diversity:
+          type: boolean
+          description: Dampen repeated items from the same author within a single page.
+    CreateDatasetRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        policy:
+          $ref: "#/components/schemas/ServingPolicy"
+    UpdateDatasetRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - revision
+      properties:
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Current dataset revision for concurrency control.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        policy:
+          $ref: "#/components/schemas/ServingPolicy"
+    Dataset:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - policy
+        - revision
+        - active_model_id
+        - last_trained_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        policy:
+          $ref: "#/components/schemas/ServingPolicy"
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        active_model_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        last_trained_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Item:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - author_id
+        - title
+        - url
+        - topic
+        - tags
+        - published_at
+        - public
+        - revision
+        - created_at
+        - updated_at
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        author_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        title:
+          type: string
+          maxLength: 200
+        url:
+          type: string
+          maxLength: 1024
+        topic:
+          type: string
+          maxLength: 128
+        tags:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        published_at:
+          type: string
+          format: date-time
+        public:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SyncItemRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - author_id
+        - published_at
+        - public
+        - revision
+      properties:
+        author_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        title:
+          type: string
+          maxLength: 200
+          description: Optional display title.
+        url:
+          type: string
+          maxLength: 1024
+          description: Optional canonical http(s) URL.
+        topic:
+          type: string
+          maxLength: 128
+        tags:
+          type: array
+          maxItems: 32
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        text:
+          type: string
+          maxLength: 4000
+          description: Optional bounded text summary retained solely for semantic indexing, model training, and recommendation quality improvements; never returned on read APIs and cleared when withdrawn.
+        published_at:
+          type: string
+          format: date-time
+        public:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    BatchSyncItemEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - author_id
+        - published_at
+        - public
+        - revision
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        author_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        title:
+          type: string
+          maxLength: 200
+          description: Optional display title.
+        url:
+          type: string
+          maxLength: 1024
+          description: Optional canonical http(s) URL.
+        topic:
+          type: string
+          maxLength: 128
+        tags:
+          type: array
+          maxItems: 32
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        text:
+          type: string
+          maxLength: 4000
+          description: Optional bounded text summary retained solely for semantic indexing, model training, and recommendation quality improvements; never returned on read APIs and cleared when withdrawn.
+        published_at:
+          type: string
+          format: date-time
+        public:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    BatchSyncItemsRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/BatchSyncItemEntry"
+    FeedScene:
+      type: string
+      enum:
+        - home
+        - next
+        - hot
+    FeedRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - session_id
+        - scene
+        - limit
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        session_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        scene:
+          $ref: "#/components/schemas/FeedScene"
+        limit:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 50
+        current_item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Required when `scene` is `next`; must be omitted otherwise.
+        topic:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Optional topic filter restricting returned candidates to a single topic.
+        following_author_ids:
+          type: array
+          maxItems: 5000
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        blocked_author_ids:
+          type: array
+          maxItems: 5000
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+    FeedItem:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - position
+        - revision
+        - attribution_token
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        position:
+          type: integer
+          format: int64
+          minimum: 1
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        attribution_token:
+          type: string
+          minLength: 1
+          description: Signed opaque token linking downstream feedback back to this delivery.
+    FeedPage:
+      type: object
+      additionalProperties: false
+      required:
+        - request_id
+        - policy
+        - items
+      properties:
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        policy:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeedItem"
+    FeedbackType:
+      type: string
+      enum:
+        - impression
+        - click
+        - like
+        - unlike
+        - bookmark
+        - share
+        - skip
+        - hide
+    FeedbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - viewer_id
+        - item_id
+        - type
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Caller-supplied unique event identifier within the dataset.
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        type:
+          $ref: "#/components/schemas/FeedbackType"
+        attribution_token:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Opaque token returned by `recommend`. Omit for organic interactions outside a feed.
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Required and strictly increasing for `like` and `unlike`; omit for other event types.
+        dwell_ms:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 86400000
+          description: Optional viewer dwell duration in milliseconds; accepted for `impression` and `click`, omit for other event types.
+    BatchRecordFeedbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - events
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/FeedbackRequest"
+    Model:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - samples
+        - trained_until
+        - metrics
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        samples:
+          type: integer
+          format: int64
+          minimum: 0
+        trained_until:
+          type: string
+          format: date-time
+        metrics:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        created_at:
+          type: string
+          format: date-time
+    ModelList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Model"
+    ActivateModelRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - model_id
+      properties:
+        model_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Retained model version UUID to activate, or `null` to revert to baseline ranking.
+    TrainingJobTrigger:
+      type: string
+      enum:
+        - manual
+        - scheduled
+    TrainingJobStatus:
+      type: string
+      enum:
+        - queued
+        - running
+        - succeeded
+        - failed
+        - canceled
+    TrainingJob:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - dataset_id
+        - trigger
+        - status
+        - model_id
+        - error_code
+        - error_message
+        - started_at
+        - finished_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+          format: uuid
+        trigger:
+          $ref: "#/components/schemas/TrainingJobTrigger"
+        status:
+          $ref: "#/components/schemas/TrainingJobStatus"
+        model_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        error_code:
+          type: string
+        error_message:
+          type: string
+        started_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        finished_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TrainingJobList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TrainingJob"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+    Statistic:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - scene
+        - policy
+        - events
+        - viewers
+      properties:
+        type:
+          type: string
+        scene:
+          type: string
+        policy:
+          type: string
+        events:
+          type: integer
+          format: int64
+          minimum: 0
+        viewers:
+          type: integer
+          format: int64
+          minimum: 0
+    StatList:
+      type: object
+      additionalProperties: false
+      required:
+        - window_start
+        - window_end
+        - items
+      properties:
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Statistic"
+    DatasetList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Dataset"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+    DatasetSortField:
+      type: string
+      enum:
+        - id
+        - name
+        - created_at
+    DatasetSort:
+      type: object
+      additionalProperties: false
+      required:
+        - field
+      properties:
+        field:
+          $ref: "#/components/schemas/DatasetSortField"
+        direction:
+          $ref: ../../type/v1/query.yaml#/components/schemas/SortDirection
+    TrendingType:
+      type: string
+      enum:
+        - hot
+        - rising
+    TrendingItem:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - rank
+        - author_id
+        - title
+        - url
+        - topic
+        - published_at
+        - revision
+        - readers
+        - previous_readers
+        - velocity
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        rank:
+          type: integer
+          format: int64
+          minimum: 1
+        author_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        title:
+          type: string
+          maxLength: 200
+        url:
+          type: string
+          maxLength: 1024
+        topic:
+          type: string
+          maxLength: 128
+        published_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        readers:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Deduplicated readers in the rolling 24-hour window.
+        previous_readers:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Deduplicated readers in the preceding 24-hour window.
+        velocity:
+          type: number
+          format: double
+          minimum: 0
+          description: Growth score comparing the rolling 24-hour window against the prior 24-hour window.
+    TrendingList:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - generated_at
+        - items
+      properties:
+        type:
+          $ref: "#/components/schemas/TrendingType"
+        generated_at:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TrendingItem"
+    DashboardWindow:
+      type: string
+      enum:
+        - 1h
+        - 24h
+        - 7d
+        - 30d
+    DashboardMetrics:
+      type: object
+      additionalProperties: false
+      required:
+        - served
+        - impressions
+        - likes
+        - unlikes
+        - skips
+        - hides
+        - unique_viewers
+        - like_rate
+        - skip_rate
+      properties:
+        served:
+          type: integer
+          format: int64
+          minimum: 0
+        impressions:
+          type: integer
+          format: int64
+          minimum: 0
+        likes:
+          type: integer
+          format: int64
+          minimum: 0
+        unlikes:
+          type: integer
+          format: int64
+          minimum: 0
+        skips:
+          type: integer
+          format: int64
+          minimum: 0
+        hides:
+          type: integer
+          format: int64
+          minimum: 0
+        unique_viewers:
+          type: integer
+          format: int64
+          minimum: 0
+        like_rate:
+          type: number
+          format: double
+          minimum: 0
+          description: Ratio of likes to impressions (0 when impressions is 0).
+        skip_rate:
+          type: number
+          format: double
+          minimum: 0
+          description: Ratio of skips to impressions (0 when impressions is 0).
+    DashboardSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - datasets
+        - items
+        - public_items
+        - active_models
+        - active_training_jobs
+        - failed_training_jobs_24h
+        - metrics
+      properties:
+        datasets:
+          type: integer
+          format: int64
+          minimum: 0
+        items:
+          type: integer
+          format: int64
+          minimum: 0
+        public_items:
+          type: integer
+          format: int64
+          minimum: 0
+        active_models:
+          type: integer
+          format: int64
+          minimum: 0
+        active_training_jobs:
+          type: integer
+          format: int64
+          minimum: 0
+        failed_training_jobs_24h:
+          type: integer
+          format: int64
+          minimum: 0
+        metrics:
+          $ref: "#/components/schemas/DashboardMetrics"
+    ModelSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - samples
+        - trained_until
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        samples:
+          type: integer
+          format: int64
+          minimum: 0
+        trained_until:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    TrainingJobSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - trigger
+        - model_id
+        - error_code
+        - created_at
+        - finished_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/TrainingJobStatus"
+        trigger:
+          $ref: "#/components/schemas/TrainingJobTrigger"
+        model_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        error_code:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        finished_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    DatasetStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - revision
+        - items
+        - public_items
+        - latest_item_at
+        - active_model
+        - latest_job
+        - metrics
+        - top_trending
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        items:
+          type: integer
+          format: int64
+          minimum: 0
+        public_items:
+          type: integer
+          format: int64
+          minimum: 0
+        latest_item_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        active_model:
+          oneOf:
+            - $ref: "#/components/schemas/ModelSummary"
+            - type: "null"
+        latest_job:
+          oneOf:
+            - $ref: "#/components/schemas/TrainingJobSummary"
+            - type: "null"
+        metrics:
+          $ref: "#/components/schemas/DashboardMetrics"
+        top_trending:
+          type: array
+          items:
+            $ref: "#/components/schemas/TrendingItem"
+    Dashboard:
+      type: object
+      additionalProperties: false
+      required:
+        - window
+        - window_start
+        - window_end
+        - generated_at
+        - metrics_available
+        - summary
+        - datasets
+      properties:
+        window:
+          $ref: "#/components/schemas/DashboardWindow"
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        generated_at:
+          type: string
+          format: date-time
+        metrics_available:
+          type: boolean
+          description: Whether interaction analytics metrics are currently available for the requested window.
+        summary:
+          $ref: "#/components/schemas/DashboardSummary"
+        datasets:
+          type: array
+          items:
+            $ref: "#/components/schemas/DatasetStatus"
+    DatasetQuery:
+      type: object
+      additionalProperties: false
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        name_contains:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: Case-insensitive literal substring.
+        has_active_model:
+          type: boolean
+        created_at:
+          $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
+        order_by:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/DatasetSort"
