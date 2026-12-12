@@ -11,10 +11,10 @@ info:
     Every request carries an IAM scoped token (`bearerAuth`). The owning project is determined by the token.
     Enable Recommendation once per project (`recommendation:enablement.create`) before managing datasets or serving feeds.
     - `recommendation:enablement.create` — enable or disable Recommendation for the project.
-    - `recommendation:dataset.read` — list, query, inspect datasets, items, models, training jobs, and metrics.
+    - `recommendation:dataset.read` — list, query, inspect datasets, items, item stats, models, training jobs, and metrics.
     - `recommendation:dataset.manage` — create, update, and delete datasets.
-    - `recommendation:item.write` — synchronize single or batched items.
-    - `recommendation:feed.serve` — request recommendation pages and record interaction feedback.
+    - `recommendation:item.write` — synchronize, batch synchronize, or delete items.
+    - `recommendation:feed.serve` — request recommendation pages, rerank candidates, look up similar items or viewers, record feedback, inspect or update viewer profiles and preferences, and reset viewers.
     - `recommendation:model.train` — schedule training jobs and activate or roll back models.
 
     ## Error Reasons
@@ -47,9 +47,11 @@ tags:
   - name: Datasets
     description: Dataset lifecycle, serving policy configuration, and event metrics.
   - name: Items
-    description: Item catalog synchronization and inspection.
+    description: Item catalog synchronization, listing, deletion, similarity, and item metrics.
   - name: Feeds
-    description: Personalized feed generation, site-wide trending leaderboards, and interaction feedback.
+    description: Personalized feed generation, candidate reranking, site-wide trending leaderboards, and interaction feedback.
+  - name: Viewers
+    description: Viewer interest profiles, explicit preferences, similar audiences, interaction history, and privacy resets.
   - name: Models
     description: Model training, versions, and activation.
 paths:
@@ -263,6 +265,53 @@ paths:
           description: No Content
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/items:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    get:
+      operationId: list-items
+      tags:
+        - Items
+      summary: List items
+      description: Lists items in the dataset, ordered by `published_at` descending then `item_id` descending, including non-public items.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    query:
+      operationId: query-items
+      tags:
+        - Items
+      summary: Query items
+      description: |-
+        Filters items in the dataset. Different fields combine with AND; values within a list match any
+        member (including `tags`). Each sort field may appear at most once.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemQuery"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/items/{itemId}:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
@@ -302,6 +351,107 @@ paths:
           description: No Content
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-item
+      tags:
+        - Items
+      summary: Delete an item
+      description: |-
+        Permanently deletes an item from the dataset catalog, similarity index, and serving pool.
+        Idempotent: deleting an absent item succeeds with `204 No Content`. Use `sync-item` with
+        `public: false` instead when you want to keep draft or withdrawn revision history.
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/items/{itemId}/similar:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ItemId"
+    get:
+      operationId: list-similar-items
+      tags:
+        - Items
+      summary: List similar items
+      description: |-
+        Returns stateless, cacheable similar public items for a seed item without requiring a viewer
+        or session. Strictly excludes non-public and future-dated items. Returns `404 RECOMMENDATION_ITEM_NOT_FOUND`
+        if the seed item does not exist or is not public. For viewer-personalized, session-deduplicated
+        next-item feeds, use `recommend` with `scene: "next"`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of similar items to return (1-50). Defaults to 20.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 50
+        - name: topic
+          in: query
+          required: false
+          description: Optional topic filter restricting returned items to a single topic.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: tag
+          in: query
+          required: false
+          description: Optional tag filter restricting returned items to those carrying the tag.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: min_score
+          in: query
+          required: false
+          description: Optional minimum normalized similarity score in `[0, 1]`. Defaults to 0.
+          schema:
+            type: number
+            format: double
+            minimum: 0
+            maximum: 1
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimilarItemList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/items/{itemId}/stats:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ItemId"
+    get:
+      operationId: get-item-stats
+      tags:
+        - Items
+      summary: Get item performance metrics
+      description: |-
+        Returns engagement metrics for a single item over the requested window together with its
+        rolling 24-hour reader counts and growth velocity. Succeeds for withdrawn (`public: false`) items
+        and returns `404 RECOMMENDATION_ITEM_NOT_FOUND` only when the item does not exist.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: Aggregation window (`24h`, `7d`, `30d`, or `90d`). Defaults to `30d`.
+          schema:
+            $ref: "#/components/schemas/StatsWindow"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemStats"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/items:batchSync:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
@@ -333,10 +483,10 @@ paths:
         - Feeds
       summary: Get site-wide trending items
       description: |-
-        Returns the public site-wide (or topic-scoped) leaderboard for the dataset without requiring a
+        Returns the public site-wide (or topic/tag-scoped) leaderboard for the dataset without requiring a
         viewer session. Supports `hot` (rolling 24-hour unique readers) and `rising` (growth velocity
         relative to the prior 24-hour window). Non-public and future-dated items are strictly excluded.
-        When `topic` is supplied, results are filtered from the dataset's top 500 trending pool.
+        When `topic` or `tag` is supplied, results are filtered from the dataset's top 500 trending pool.
       parameters:
         - name: type
           in: query
@@ -352,6 +502,14 @@ paths:
             type: string
             minLength: 1
             maxLength: 128
+        - name: tag
+          in: query
+          required: false
+          description: Optional tag filter restricting the leaderboard to items carrying this tag.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
         - name: limit
           in: query
           required: false
@@ -380,8 +538,11 @@ paths:
       summary: Request a recommendation page
       description: |-
         Returns a ranked page of item identifiers for `home`, `next`, or `hot`. Use a stable `session_id`
-        for pagination and rotate it on pull-to-refresh. Pass each item's `attribution_token` back when
-        reporting attributed feedback. Only report impressions once an item becomes visible.
+        for pagination and rotate it on pull-to-refresh. `home` and `next` share session deduplication so
+        inline "more like this" splicing avoids duplicating items already shown in the main feed; pass a
+        separate `session_id` when independent detail-page deduplication is desired. Pass each item's
+        `attribution_token` back when reporting attributed feedback. Only report impressions once an item
+        becomes visible.
       requestBody:
         required: true
         content:
@@ -397,6 +558,35 @@ paths:
                 $ref: "#/components/schemas/FeedPage"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/rank:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    post:
+      operationId: rank-items
+      tags:
+        - Feeds
+      summary: Rerank candidate items for a viewer
+      description: |-
+        Scores and orders a caller-supplied list of up to 200 unique `item_ids` for a viewer (for example,
+        personalizing search results, following timelines, or curated collections). Does not require a
+        session and does not mutate main-feed pagination deduplication. Non-public, future-dated, or
+        blocked-author items are omitted; unknown or not-yet-indexed `item_ids` are preserved at the bottom
+        with `score: 0` and `revision: 0` rather than failing the request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RankRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RankResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/feedback:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
@@ -406,12 +596,14 @@ paths:
         - Feeds
       summary: Record an interaction event
       description: |-
-        Records a single viewer interaction (`impression`, `click`, `like`, `unlike`, `bookmark`, `share`, `skip`, or `hide`).
-        `id` must be unique within the dataset; replaying an identical payload is idempotent while reusing `id`
-        with a different payload fails with `RECOMMENDATION_EVENT_CONFLICT`. `like` and `unlike` require a
-        strictly increasing `revision` per viewer and item. Optional `dwell_ms` is accepted on `impression`
-        and `click` events. Include `attribution_token` from `recommend` for feed attribution; omit it for
-        organic interactions outside a feed.
+        Records a single viewer interaction (`impression`, `click`, `like`, `unlike`, `bookmark`, `unbookmark`,
+        `share`, `comment`, `complete`, `skip`, `hide`, or `unhide`). `id` must be unique within the dataset;
+        replaying an identical payload is idempotent while reusing `id` with a different payload fails with
+        `RECOMMENDATION_EVENT_CONFLICT`. `like` and `unlike` require a strictly increasing `revision` per
+        viewer and item. Optional `dwell_ms` is accepted on `impression`, `click`, and `complete` events.
+        Optional `occurred_at` records historical event timestamps (up to 90 days in the past) for backfill
+        or offline batching. Include `attribution_token` from `recommend` or `rank-items` for attribution;
+        omit it for organic interactions outside a feed.
       requestBody:
         required: true
         content:
@@ -444,6 +636,212 @@ paths:
       responses:
         "204":
           description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers:batchGetProfiles:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+    query:
+      operationId: batch-get-viewer-profiles
+      tags:
+        - Viewers
+      summary: Batch get viewer interest profiles
+      description: |-
+        Returns interest profiles for up to 50 unique viewers in a single request. Viewers without
+        recorded interactions are returned as cold profiles (`maturity: "cold"`) rather than omitted.
+        Duplicate `viewer_ids` are rejected with `400 RECOMMENDATION_INVALID_REQUEST`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchGetViewerProfilesRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewerProfileList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers/{viewerId}:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ViewerId"
+    delete:
+      operationId: delete-viewer
+      tags:
+        - Viewers
+      summary: Reset and erase a viewer profile
+      description: |-
+        Idempotently clears a viewer's online personalization state, explicit preferences, hidden-item
+        state, and historical profile baseline. Takes effect immediately for serving, profile queries,
+        and subsequent training runs; archived event records are purged asynchronously. Reusing the same
+        `viewer_id` afterwards starts cleanly as a cold viewer.
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers/{viewerId}/profile:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ViewerId"
+    get:
+      operationId: get-viewer-profile
+      tags:
+        - Viewers
+      summary: Get viewer interest profile
+      description: |-
+        Returns a viewer's aggregated interest profile over the requested window blended with real-time
+        recent interactions, together with explicit preferences and engagement statistics. Always returns
+        `200 OK`; unseen viewers return `maturity: "cold"` with zeroed activity and empty affinity lists.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: Lookback window (`7d`, `30d`, or `90d`). Defaults to `30d`.
+          schema:
+            $ref: "#/components/schemas/ProfileWindow"
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of entries per affinity list (`topics`, `tags`, `authors`). Defaults to 20 (1-50).
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewerProfile"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers/{viewerId}/preferences:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ViewerId"
+    put:
+      operationId: set-viewer-preferences
+      tags:
+        - Viewers
+      summary: Set explicit viewer preferences
+      description: |-
+        Replaces a viewer's explicit onboarding interests (`preferred_topics`, `preferred_tags`) and
+        persistent mute filters (`blocked_topics`, `blocked_tags`). Optional: viewers never need to be
+        pre-registered before calling `recommend` or `record-feedback`. Passing empty lists clears the
+        corresponding preferences.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetViewerPreferencesRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewerPreferences"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers/{viewerId}/similar:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ViewerId"
+    get:
+      operationId: list-similar-viewers
+      tags:
+        - Viewers
+      summary: List viewers with similar interests
+      description: |-
+        Returns viewers with closely aligned interaction tastes within the dataset. Always returns
+        `200 OK`, with an empty `items` array for cold viewers or datasets without a trained model.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of similar viewers to return (1-50). Defaults to 20.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 50
+        - name: min_score
+          in: query
+          required: false
+          description: Optional minimum normalized similarity score in `[0, 1]`. Defaults to 0.
+          schema:
+            type: number
+            format: double
+            minimum: 0
+            maximum: 1
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimilarViewerList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/viewers/{viewerId}/interactions:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ViewerId"
+    get:
+      operationId: list-viewer-interactions
+      tags:
+        - Viewers
+      summary: List viewer interaction history
+      description: |-
+        Lists a viewer's recent item interactions within the dataset, aggregated per item and ordered
+        newest first with cursor pagination. Filter by `type` (for example `like` or `bookmark`) to
+        inspect explicit signals without impression volume.
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: Lookback window (`7d`, `30d`, or `90d`). Defaults to `30d`.
+          schema:
+            $ref: "#/components/schemas/ProfileWindow"
+        - name: type
+          in: query
+          required: false
+          description: Optional interaction type filter.
+          schema:
+            $ref: "#/components/schemas/FeedbackType"
+        - name: item_id
+          in: query
+          required: false
+          description: Optional item identifier filter.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of entries to return (1-100). Defaults to 20.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 100
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewerInteractionList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/training-jobs:
@@ -599,7 +997,16 @@ components:
       name: itemId
       in: path
       required: true
-      description: Application-scoped item identifier.
+      description: Application-scoped item identifier (URL-encoded; must not contain raw `/`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+    ViewerId:
+      name: viewerId
+      in: path
+      required: true
+      description: Application-scoped viewer identifier (URL-encoded; must not contain raw `/`).
       schema:
         type: string
         minLength: 1
@@ -1004,7 +1411,58 @@ components:
           type: string
           minLength: 1
           maxLength: 128
-          description: Optional topic filter restricting returned candidates to a single topic.
+          description: Optional single-topic include filter. Mutually exclusive with `topics`.
+        topics:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          description: Optional multi-topic include filter (matches any listed topic). Mutually exclusive with `topic`.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        exclude_topics:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Optional topics to exclude from this response.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        tags:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          description: Optional tag include filter (matches items carrying any listed tag).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        exclude_tags:
+          type: array
+          maxItems: 32
+          uniqueItems: true
+          description: Optional tags to exclude from this response.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        exclude_item_ids:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          description: Optional item IDs to exclude from this response without recording impressions.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        published_after:
+          type: string
+          format: date-time
+          description: Optional UTC freshness floor; only items published at or after this timestamp are returned.
         following_author_ids:
           type: array
           maxItems: 5000
@@ -1070,9 +1528,13 @@ components:
         - like
         - unlike
         - bookmark
+        - unbookmark
         - share
+        - comment
+        - complete
         - skip
         - hide
+        - unhide
     FeedbackRequest:
       type: object
       additionalProperties: false
@@ -1101,18 +1563,22 @@ components:
           type: string
           minLength: 1
           maxLength: 1024
-          description: Opaque token returned by `recommend`. Omit for organic interactions outside a feed.
+          description: Opaque token returned by `recommend` or `rank-items`. Omit for organic interactions outside a feed.
         revision:
           type: integer
           format: int64
           minimum: 1
-          description: Required and strictly increasing for `like` and `unlike`; omit for other event types.
+          description: Required and strictly increasing for `like` and `unlike`; optional for other stateful types.
         dwell_ms:
           type: integer
           format: int32
           minimum: 0
           maximum: 86400000
-          description: Optional viewer dwell duration in milliseconds; accepted for `impression` and `click`, omit for other event types.
+          description: Optional viewer dwell duration in milliseconds; accepted for `impression`, `click`, and `complete`.
+        occurred_at:
+          type: string
+          format: date-time
+          description: Optional UTC timestamp when the interaction occurred (defaults to server receive time; up to 90 days in the past).
     BatchRecordFeedbackRequest:
       type: object
       additionalProperties: false
@@ -1433,11 +1899,23 @@ components:
           type: integer
           format: int64
           minimum: 0
+        clicks:
+          type: integer
+          format: int64
+          minimum: 0
         likes:
           type: integer
           format: int64
           minimum: 0
         unlikes:
+          type: integer
+          format: int64
+          minimum: 0
+        bookmarks:
+          type: integer
+          format: int64
+          minimum: 0
+        shares:
           type: integer
           format: int64
           minimum: 0
@@ -1453,6 +1931,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        ctr:
+          type: number
+          format: double
+          minimum: 0
+          description: Ratio of clicks to impressions (0 when impressions is 0).
         like_rate:
           type: number
           format: double
@@ -1667,3 +2150,810 @@ components:
           maxItems: 3
           items:
             $ref: "#/components/schemas/DatasetSort"
+    ItemList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+    ItemSortField:
+      type: string
+      enum:
+        - item_id
+        - published_at
+        - created_at
+        - updated_at
+    ItemSort:
+      type: object
+      additionalProperties: false
+      required:
+        - field
+      properties:
+        field:
+          $ref: "#/components/schemas/ItemSortField"
+        direction:
+          $ref: ../../type/v1/query.yaml#/components/schemas/SortDirection
+    ItemQuery:
+      type: object
+      additionalProperties: false
+      properties:
+        item_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        author_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        topics:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        tags:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          description: Matches items carrying any of the listed tags.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        public:
+          type: boolean
+        title_contains:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Case-insensitive literal substring.
+        published_at:
+          $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
+        created_at:
+          $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
+        updated_at:
+          $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
+        order_by:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/ItemSort"
+    SimilarItem:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - rank
+        - score
+        - author_id
+        - title
+        - url
+        - topic
+        - published_at
+        - revision
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        rank:
+          type: integer
+          format: int64
+          minimum: 1
+        score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: Normalized similarity score in `[0, 1]`.
+        author_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        title:
+          type: string
+          maxLength: 200
+        url:
+          type: string
+          maxLength: 1024
+        topic:
+          type: string
+          maxLength: 128
+        published_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    SimilarItemList:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - generated_at
+        - items
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        generated_at:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SimilarItem"
+    StatsWindow:
+      type: string
+      enum:
+        - 24h
+        - 7d
+        - 30d
+        - 90d
+    ItemStats:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - window
+        - window_start
+        - window_end
+        - generated_at
+        - impressions
+        - clicks
+        - likes
+        - unlikes
+        - bookmarks
+        - shares
+        - comments
+        - completes
+        - skips
+        - hides
+        - unique_viewers
+        - ctr
+        - engagement_rate
+        - avg_dwell_ms
+        - readers_24h
+        - previous_readers_24h
+        - velocity
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        window:
+          $ref: "#/components/schemas/StatsWindow"
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        generated_at:
+          type: string
+          format: date-time
+        impressions:
+          type: integer
+          format: int64
+          minimum: 0
+        clicks:
+          type: integer
+          format: int64
+          minimum: 0
+        likes:
+          type: integer
+          format: int64
+          minimum: 0
+        unlikes:
+          type: integer
+          format: int64
+          minimum: 0
+        bookmarks:
+          type: integer
+          format: int64
+          minimum: 0
+        shares:
+          type: integer
+          format: int64
+          minimum: 0
+        comments:
+          type: integer
+          format: int64
+          minimum: 0
+        completes:
+          type: integer
+          format: int64
+          minimum: 0
+        skips:
+          type: integer
+          format: int64
+          minimum: 0
+        hides:
+          type: integer
+          format: int64
+          minimum: 0
+        unique_viewers:
+          type: integer
+          format: int64
+          minimum: 0
+        ctr:
+          type: number
+          format: double
+          minimum: 0
+          description: Ratio of clicks to impressions (0 when impressions is 0).
+        engagement_rate:
+          type: number
+          format: double
+          minimum: 0
+          description: Ratio of positive engagements (`clicks + likes + bookmarks + shares + comments + completes`) to impressions (0 when impressions is 0).
+        avg_dwell_ms:
+          type: number
+          format: double
+          minimum: 0
+          description: Average reported dwell duration in milliseconds across events carrying `dwell_ms > 0`.
+        readers_24h:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Deduplicated readers in the rolling 24-hour window.
+        previous_readers_24h:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Deduplicated readers in the preceding 24-hour window.
+        velocity:
+          type: number
+          format: double
+          minimum: 0
+          description: Growth score comparing rolling 24-hour readers against the preceding 24-hour window.
+    RankRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - item_ids
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        item_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        limit:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 200
+          description: Optional cap on returned items after scoring. Defaults to all eligible candidates.
+        session_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Optional caller session identifier for attribution analytics.
+        context_item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Optional seed item identifier when reranking detail-page candidates.
+        following_author_ids:
+          type: array
+          maxItems: 5000
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        blocked_author_ids:
+          type: array
+          maxItems: 5000
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+    RankedItem:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - position
+        - score
+        - revision
+        - attribution_token
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        position:
+          type: integer
+          format: int64
+          minimum: 1
+        score:
+          type: number
+          format: double
+          minimum: 0
+          description: Monotonic personalized relevance score (`0` for unindexed items preserved at the tail).
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Catalog item revision (`0` for unindexed items).
+        attribution_token:
+          type: string
+          minLength: 1
+          description: Signed opaque token linking downstream feedback back to this ranking.
+    RankResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - request_id
+        - policy
+        - items
+      properties:
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        policy:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RankedItem"
+    ProfileWindow:
+      type: string
+      enum:
+        - 7d
+        - 30d
+        - 90d
+    ViewerMaturity:
+      type: string
+      enum:
+        - cold
+        - warming
+        - established
+    ViewerActivity:
+      type: object
+      additionalProperties: false
+      required:
+        - impressions
+        - clicks
+        - likes
+        - bookmarks
+        - shares
+        - comments
+        - completes
+        - skips
+        - hides
+        - total_dwell_ms
+        - avg_dwell_ms
+        - active_days
+        - first_seen_at
+        - last_active_at
+      properties:
+        impressions:
+          type: integer
+          format: int64
+          minimum: 0
+        clicks:
+          type: integer
+          format: int64
+          minimum: 0
+        likes:
+          type: integer
+          format: int64
+          minimum: 0
+        bookmarks:
+          type: integer
+          format: int64
+          minimum: 0
+        shares:
+          type: integer
+          format: int64
+          minimum: 0
+        comments:
+          type: integer
+          format: int64
+          minimum: 0
+        completes:
+          type: integer
+          format: int64
+          minimum: 0
+        skips:
+          type: integer
+          format: int64
+          minimum: 0
+        hides:
+          type: integer
+          format: int64
+          minimum: 0
+        total_dwell_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        avg_dwell_ms:
+          type: number
+          format: double
+          minimum: 0
+        active_days:
+          type: integer
+          format: int64
+          minimum: 0
+        first_seen_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        last_active_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    TopicAffinity:
+      type: object
+      additionalProperties: false
+      required:
+        - topic
+        - score
+        - interactions
+        - last_interacted_at
+      properties:
+        topic:
+          type: string
+          minLength: 1
+          maxLength: 128
+        score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        interactions:
+          type: integer
+          format: int64
+          minimum: 1
+        last_interacted_at:
+          type: string
+          format: date-time
+    TagAffinity:
+      type: object
+      additionalProperties: false
+      required:
+        - tag
+        - score
+        - interactions
+        - last_interacted_at
+      properties:
+        tag:
+          type: string
+          minLength: 1
+          maxLength: 64
+        score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        interactions:
+          type: integer
+          format: int64
+          minimum: 1
+        last_interacted_at:
+          type: string
+          format: date-time
+    AuthorAffinity:
+      type: object
+      additionalProperties: false
+      required:
+        - author_id
+        - score
+        - interactions
+        - last_interacted_at
+      properties:
+        author_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        interactions:
+          type: integer
+          format: int64
+          minimum: 1
+        last_interacted_at:
+          type: string
+          format: date-time
+    SetViewerPreferencesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        preferred_topics:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        preferred_tags:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        blocked_topics:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        blocked_tags:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+    ViewerPreferences:
+      type: object
+      additionalProperties: false
+      required:
+        - preferred_topics
+        - preferred_tags
+        - blocked_topics
+        - blocked_tags
+        - updated_at
+      properties:
+        preferred_topics:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        preferred_tags:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        blocked_topics:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        blocked_tags:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        updated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    ViewerProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - window
+        - window_start
+        - window_end
+        - generated_at
+        - maturity
+        - activity
+        - preferences
+        - topics
+        - tags
+        - authors
+        - disliked_topics
+        - disliked_authors
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        window:
+          $ref: "#/components/schemas/ProfileWindow"
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        generated_at:
+          type: string
+          format: date-time
+        maturity:
+          $ref: "#/components/schemas/ViewerMaturity"
+        activity:
+          $ref: "#/components/schemas/ViewerActivity"
+        preferences:
+          $ref: "#/components/schemas/ViewerPreferences"
+        topics:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopicAffinity"
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagAffinity"
+        authors:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuthorAffinity"
+        disliked_topics:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopicAffinity"
+        disliked_authors:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuthorAffinity"
+    BatchGetViewerProfilesRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_ids
+      properties:
+        viewer_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        window:
+          $ref: "#/components/schemas/ProfileWindow"
+        limit:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 50
+    ViewerProfileList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewerProfile"
+    SimilarViewer:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - score
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: Normalized taste similarity score in `[0, 1]`.
+    SimilarViewerList:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - generated_at
+        - items
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        generated_at:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SimilarViewer"
+    ViewerInteraction:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - author_id
+        - title
+        - url
+        - topic
+        - types
+        - dwell_ms
+        - last_interacted_at
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        author_id:
+          type: string
+          maxLength: 200
+        title:
+          type: string
+          maxLength: 200
+        url:
+          type: string
+          maxLength: 1024
+        topic:
+          type: string
+          maxLength: 128
+        types:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeedbackType"
+        dwell_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        last_interacted_at:
+          type: string
+          format: date-time
+    ViewerInteractionList:
+      type: object
+      additionalProperties: false
+      required:
+        - viewer_id
+        - window
+        - items
+        - pagination
+      properties:
+        viewer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        window:
+          $ref: "#/components/schemas/ProfileWindow"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewerInteraction"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/CursorPagination
