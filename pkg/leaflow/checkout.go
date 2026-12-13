@@ -9,7 +9,7 @@ import (
 )
 
 // DefaultConsoleURL is the hosted user console origin, aligned with the web
-// console's /checkout and /billing/new routes.
+// console's /checkout and /products/billing/new routes.
 const DefaultConsoleURL = "https://console.leaflow.net"
 
 // CheckoutTarget identifies what the hosted Console checkout page should open.
@@ -72,7 +72,7 @@ func CheckoutURL(consoleURL string, target CheckoutTarget) string {
 
 // BillingAccountSetupURL builds the hosted Console URL for opening a billing account.
 func BillingAccountSetupURL(consoleURL string) string {
-	return normalizeConsoleURL(consoleURL) + "/billing/new"
+	return normalizeConsoleURL(consoleURL) + "/products/billing/new"
 }
 
 // FindCheckoutURL inspects a decoded API response and returns a hosted Console

@@ -17,4 +17,4 @@
      3. Call `billing/confirm-checkout-session` with `expected_amount`, `expected_revision`, `proration_date` (when non-null on resizes/upgrades), and `payment_behavior: "error_if_incomplete"` (atomically confirms and pays from credits/balance, or rolls back leaving the session open on `BILLING_INSUFFICIENT_FUNDS`). From a terminal or script, pass `--pay --max-amount <amount> --yes` directly to any synchronous purchase command (for example `leaflow compute create-instance ... --pay --max-amount 20 --yes`) for one-command creation and payment, or run `leaflow checkout <checkout-session-id> --pay --max-amount <amount> --yes` on an existing open session.
 4. **Verify delivery after payment**:
    - Once payment succeeds, poll the owning resource (`compute/get-instance`, `swas/get-purchase`, `fleet/get-subscription`, etc.) until ready.
-   - If the account has no billing account yet, direct the user to `{{console_url}}/billing/new`.
+   - If the account has no billing account yet, direct the user to `{{console_url}}/products/billing/new`.

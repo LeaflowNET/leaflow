@@ -24,11 +24,11 @@ func TestCheckoutURL(t *testing.T) {
 			target: CheckoutTarget{
 				SessionID:     "sess-123",
 				PromotionCode: "WELCOME",
-				ReturnTo:      "/compute/instances",
+				ReturnTo:      "/products/compute/instances",
 				Locale:        "zh-Hans",
 				Theme:         "dark",
 			},
-			want: "https://console.leaflow.test/checkout?locale=zh-Hans&promotion=WELCOME&return=%2Fcompute%2Finstances&session=sess-123&theme=dark",
+			want: "https://console.leaflow.test/checkout?locale=zh-Hans&promotion=WELCOME&return=%2Fproducts%2Fcompute%2Finstances&session=sess-123&theme=dark",
 		},
 		{
 			name:   "order",
@@ -319,7 +319,7 @@ func TestFindErrorCheckoutURL(t *testing.T) {
 	if got := FindErrorCheckoutURL(console, &transport.APIError{
 		Status: 412,
 		Code:   "BILLING_PROJECT_BILLING_ACCOUNT_NOT_SET",
-	}); got != "https://console.leaflow.test/billing/new" {
+	}); got != "https://console.leaflow.test/products/billing/new" {
 		t.Fatalf("setup url = %q", got)
 	}
 
