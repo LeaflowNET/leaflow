@@ -4,17 +4,17 @@ info:
   version: 1.0.0
   description: |-
     Project-scoped recommendations for application backends. Each project is an isolated tenant that may
-    manage one or more datasets. Viewer and item identifiers belong to the calling application.
+    manage one or more datasets. User and item identifiers belong to the calling application.
 
     ## Authentication & Authorization
 
     Every request carries an IAM scoped token (`bearerAuth`). The owning project is determined by the token.
     Enable Recommendation once per project (`recommendation:enablement.create`) before managing datasets or serving feeds.
     - `recommendation:enablement.create` — enable or disable Recommendation for the project.
-    - `recommendation:dataset.read` — list, query, and inspect datasets, items, viewers, item stats, and metrics.
+    - `recommendation:dataset.read` — list, query, and inspect datasets, items, users, item stats, and metrics.
     - `recommendation:dataset.manage` — create, update, and delete datasets.
     - `recommendation:item.write` — synchronize, batch synchronize, or delete items.
-    - `recommendation:feed.serve` — request recommendation pages, rerank candidates, look up similar items or viewers, record feedback, inspect or update viewer profiles and preferences, and reset viewers.
+    - `recommendation:feed.serve` — request recommendation pages, rerank candidates, look up similar items or users, record feedback, inspect or update user profiles and preferences, and reset users.
 
     ## Error Reasons
 
@@ -47,8 +47,8 @@ tags:
     description: Item catalog synchronization, listing, deletion, similarity, and item metrics.
   - name: Feeds
     description: Personalized feed generation, candidate reranking, site-wide trending leaderboards, and interaction feedback.
-  - name: Viewers
-    description: Viewer interest profiles, explicit preferences, similar audiences, interaction history, and privacy resets.
+  - name: Users
+    description: User interest profiles, explicit preferences, similar audiences, interaction history, and privacy resets.
 paths:
   /api/v1/enablement:
     get:
@@ -245,7 +245,7 @@ paths:
         - Datasets
       summary: Delete a dataset
       description: |-
-        Deletes the dataset and its associated items, viewer state, and metrics.
+        Deletes the dataset and its associated items, user state, and metrics.
         Supply the current `revision` (`RECOMMENDATION_REVISION_CONFLICT`).
       parameters:
         - name: revision
@@ -370,9 +370,9 @@ paths:
         - Items
       summary: List similar items
       description: |-
-        Returns stateless, cacheable similar public items for a seed item without requiring a viewer
+        Returns stateless, cacheable similar public items for a seed item without requiring a user
         or session. Strictly excludes non-public and future-dated items. Returns `404 RECOMMENDATION_ITEM_NOT_FOUND`
-        if the seed item does not exist or is not public. For viewer-personalized, session-deduplicated
+        if the seed item does not exist or is not public. For user-personalized, session-deduplicated
         next-item feeds, use `recommend` with `scene: "next"`.
       parameters:
         - name: limit
@@ -479,7 +479,7 @@ paths:
       summary: Get site-wide trending items
       description: |-
         Returns the public site-wide (or topic/tag-scoped) leaderboard for the dataset without requiring a
-        viewer session. Supports `hot` (rolling 24-hour unique readers) and `rising` (growth velocity
+        user session. Supports `hot` (rolling 24-hour unique readers) and `rising` (growth velocity
         relative to the prior 24-hour window). Non-public and future-dated items are strictly excluded.
         When `topic` or `tag` is supplied, results are filtered from the dataset's top 500 trending pool.
       parameters:
@@ -560,9 +560,9 @@ paths:
       operationId: rank-items
       tags:
         - Feeds
-      summary: Rerank candidate items for a viewer
+      summary: Rerank candidate items for a user
       description: |-
-        Scores and orders a caller-supplied list of up to 200 unique `item_ids` for a viewer (for example,
+        Scores and orders a caller-supplied list of up to 200 unique `item_ids` for a user (for example,
         personalizing search results, following timelines, or curated collections). Does not require a
         session and does not mutate main-feed pagination deduplication. Non-public, future-dated, or
         blocked-author items are omitted; unknown or not-yet-indexed `item_ids` are preserved at the bottom
@@ -591,11 +591,11 @@ paths:
         - Feeds
       summary: Record an interaction event
       description: |-
-        Records a single viewer interaction (`impression`, `click`, `like`, `unlike`, `bookmark`, `unbookmark`,
+        Records a single user interaction (`impression`, `click`, `like`, `unlike`, `bookmark`, `unbookmark`,
         `share`, `comment`, `complete`, `skip`, `hide`, or `unhide`). `id` must be unique within the dataset;
         replaying an identical payload is idempotent while reusing `id` with a different payload fails with
         `RECOMMENDATION_EVENT_CONFLICT`. `like` and `unlike` require a strictly increasing `revision` per
-        viewer and item. Optional `dwell_ms` is accepted on `impression`, `click`, and `complete` events.
+        user and item. Optional `dwell_ms` is accepted on `impression`, `click`, and `complete` events.
         Optional `occurred_at` records historical event timestamps (up to 90 days in the past) for backfill
         or offline batching. Include `attribution_token` from `recommend` or `rank-items` for attribution;
         omit it for organic interactions outside a feed.
@@ -633,17 +633,17 @@ paths:
           description: No Content
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers:
+  /api/v1/datasets/{datasetId}/users:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
     get:
-      operationId: list-viewers
+      operationId: list-users
       tags:
-        - Viewers
-      summary: List active viewers
+        - Users
+      summary: List active users
       description: |-
-        Lists viewers with recorded activity or saved preferences in the dataset over the requested
-        window. Supports substring filtering on `viewer_id` and sorting by recency or engagement volume.
+        Lists users with recorded activity or saved preferences in the dataset over the requested
+        window. Supports substring filtering on `user_id` and sorting by recency or engagement volume.
       parameters:
         - name: window
           in: query
@@ -654,7 +654,7 @@ paths:
         - name: search
           in: query
           required: false
-          description: Optional case-insensitive substring filter applied to `viewer_id`.
+          description: Optional case-insensitive substring filter applied to `user_id`.
           schema:
             type: string
             minLength: 1
@@ -664,7 +664,7 @@ paths:
           required: false
           description: Sort order (`last_active`, `events`, or `likes`). Defaults to `last_active`.
           schema:
-            $ref: "#/components/schemas/ViewerListSort"
+            $ref: "#/components/schemas/UserListSort"
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -673,68 +673,96 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ViewerList"
+                $ref: "#/components/schemas/UserList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers:batchGetProfiles:
+  /api/v1/datasets/{datasetId}/users:batchGetProfiles:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
     query:
-      operationId: batch-get-viewer-profiles
+      operationId: batch-get-user-profiles
       tags:
-        - Viewers
-      summary: Batch get viewer interest profiles
+        - Users
+      summary: Batch get user interest profiles
       description: |-
-        Returns interest profiles for up to 50 unique viewers in a single request. Viewers without
+        Returns interest profiles for up to 50 unique users in a single request. Users without
         recorded interactions are returned as cold profiles (`maturity: "cold"`) rather than omitted.
-        Duplicate `viewer_ids` are rejected with `400 RECOMMENDATION_INVALID_REQUEST`.
+        Duplicate `user_ids` are rejected with `400 RECOMMENDATION_INVALID_REQUEST`.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/BatchGetViewerProfilesRequest"
+              $ref: "#/components/schemas/BatchGetUserProfilesRequest"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ViewerProfileList"
+                $ref: "#/components/schemas/UserProfileList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers/{viewerId}:
+  /api/v1/datasets/{datasetId}/users:merge:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
-      - $ref: "#/components/parameters/ViewerId"
-    delete:
-      operationId: delete-viewer
+    post:
+      operationId: merge-users
       tags:
-        - Viewers
-      summary: Reset and erase a viewer profile
+        - Users
+      summary: Merge an anonymous or temporary user into a target user
       description: |-
-        Idempotently clears a viewer's online personalization state, explicit preferences, hidden-item
+        Idempotently transfers real-time interactions, durable likes and hides, explicit preferences,
+        and stored following entries from `source_user_id` (such as an unauthenticated visitor or
+        device identifier) into `target_user_id` (such as an authenticated account identifier), then
+        retires `source_user_id`. Safe to retry; rejects `source_user_id == target_user_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeUsersRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeUsersResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/users/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/UserId"
+    delete:
+      operationId: delete-user
+      tags:
+        - Users
+      summary: Reset and erase a user profile
+      description: |-
+        Idempotently clears a user's online personalization state, explicit preferences, hidden-item
         state, and historical profile baseline. Takes effect immediately for serving, profile queries,
         and subsequent training runs; archived event records are purged asynchronously. Reusing the same
-        `viewer_id` afterwards starts cleanly as a cold viewer.
+        `user_id` afterwards starts cleanly as a cold user.
       responses:
         "204":
           description: No Content
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers/{viewerId}/profile:
+  /api/v1/datasets/{datasetId}/users/{userId}/profile:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
-      - $ref: "#/components/parameters/ViewerId"
+      - $ref: "#/components/parameters/UserId"
     get:
-      operationId: get-viewer-profile
+      operationId: get-user-profile
       tags:
-        - Viewers
-      summary: Get viewer interest profile
+        - Users
+      summary: Get user interest profile
       description: |-
-        Returns a viewer's aggregated interest profile over the requested window blended with real-time
+        Returns a user's aggregated interest profile over the requested window blended with real-time
         recent interactions, together with explicit preferences and engagement statistics. Always returns
-        `200 OK`; unseen viewers return `maturity: "cold"` with zeroed activity and empty affinity lists.
+        `200 OK`; unseen users return `maturity: "cold"` with zeroed activity and empty affinity lists.
       parameters:
         - name: window
           in: query
@@ -757,55 +785,153 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ViewerProfile"
+                $ref: "#/components/schemas/UserProfile"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers/{viewerId}/preferences:
+  /api/v1/datasets/{datasetId}/users/{userId}/preferences:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
-      - $ref: "#/components/parameters/ViewerId"
-    put:
-      operationId: set-viewer-preferences
+      - $ref: "#/components/parameters/UserId"
+    get:
+      operationId: get-user-preferences
       tags:
-        - Viewers
-      summary: Set explicit viewer preferences
+        - Users
+      summary: Get explicit user preferences
       description: |-
-        Replaces a viewer's explicit onboarding interests (`preferred_topics`, `preferred_tags`) and
-        persistent mute filters (`blocked_topics`, `blocked_tags`). Optional: viewers never need to be
-        pre-registered before calling `recommend` or `record-feedback`. Passing empty lists clears the
-        corresponding preferences.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SetViewerPreferencesRequest"
+        Returns a user's saved explicit onboarding interests and persistent mute filters. Always
+        returns `200 OK`, with empty arrays and `updated_at: null` for users without saved
+        preferences.
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ViewerPreferences"
+                $ref: "#/components/schemas/UserPreferences"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers/{viewerId}/similar:
+    put:
+      operationId: set-user-preferences
+      tags:
+        - Users
+      summary: Set explicit user preferences
+      description: |-
+        Replaces a user's explicit onboarding interests (`preferred_topics`, `preferred_tags`) and
+        persistent mute filters (`blocked_topics`, `blocked_tags`, `blocked_authors`). Optional:
+        users never need to be pre-registered before calling `recommend` or `record-feedback`.
+        Passing empty lists clears the corresponding preferences.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserPreferencesRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserPreferences"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/users/{userId}/following:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
-      - $ref: "#/components/parameters/ViewerId"
+      - $ref: "#/components/parameters/UserId"
     get:
-      operationId: list-similar-viewers
+      operationId: get-user-following
       tags:
-        - Viewers
-      summary: List viewers with similar interests
+        - Users
+      summary: Get user following projection
       description: |-
-        Returns viewers with closely aligned interaction tastes within the dataset. Always returns
-        `200 OK`, with an empty `items` array for cold viewers or datasets without a trained model.
+        Returns the user's stored following set used by `following` feeds and personalized boosts.
+        Always returns `200 OK`, with empty arrays and `updated_at: null` when nothing is stored.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserFollowing"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    put:
+      operationId: set-user-following
+      tags:
+        - Users
+      summary: Replace user following projection
+      description: |-
+        Replaces the user's stored following set (`author_ids`, `topics`, `tags`). Intended as an
+        optional recommendation projection synced from your application's authoritative relationship
+        store. Passing empty arrays clears the corresponding dimensions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FollowingSet"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserFollowing"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: patch-user-following
+      tags:
+        - Users
+      summary: Incrementally update user following projection
+      description: |-
+        Adds and/or removes entries from the user's stored following set without resending the full
+        list. Rejects empty patches, items present in both `add` and `remove`, or updates that would
+        exceed per-dimension limits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchUserFollowingRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserFollowing"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: clear-user-following
+      tags:
+        - Users
+      summary: Clear user following projection
+      description: Removes all stored following entries for this user within the dataset.
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/users/{userId}/similar:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/UserId"
+    get:
+      operationId: list-similar-users
+      tags:
+        - Users
+      summary: List users with similar interests
+      description: |-
+        Returns users with closely aligned interaction tastes within the dataset. Always returns
+        `200 OK`, with an empty `items` array for cold users or datasets without a trained model.
       parameters:
         - name: limit
           in: query
           required: false
-          description: Maximum number of similar viewers to return (1-50). Defaults to 20.
+          description: Maximum number of similar users to return (1-50). Defaults to 20.
           schema:
             type: integer
             format: int64
@@ -826,20 +952,20 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SimilarViewerList"
+                $ref: "#/components/schemas/SimilarUserList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/datasets/{datasetId}/viewers/{viewerId}/interactions:
+  /api/v1/datasets/{datasetId}/users/{userId}/interactions:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
-      - $ref: "#/components/parameters/ViewerId"
+      - $ref: "#/components/parameters/UserId"
     get:
-      operationId: list-viewer-interactions
+      operationId: list-user-interactions
       tags:
-        - Viewers
-      summary: List viewer interaction history
+        - Users
+      summary: List user interaction history
       description: |-
-        Lists a viewer's recent item interactions within the dataset, aggregated per item and ordered
+        Lists a user's recent item interactions within the dataset, aggregated per item and ordered
         newest first with cursor pagination. Filter by `type` (for example `like` or `bookmark`) to
         inspect explicit signals without impression volume.
       parameters:
@@ -879,7 +1005,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ViewerInteractionList"
+                $ref: "#/components/schemas/UserInteractionList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/stats:
@@ -891,7 +1017,7 @@ paths:
         - Datasets
       summary: Get interaction metrics
       description: |-
-        Returns deduplicated event and unique viewer counts grouped by event type, scene, and policy.
+        Returns deduplicated event and unique user counts grouped by event type, scene, and policy.
         Defaults to the last 24 hours when `from` and `to` are omitted. Maximum window span is 90 days.
       parameters:
         - name: from
@@ -939,11 +1065,11 @@ components:
         type: string
         minLength: 1
         maxLength: 200
-    ViewerId:
-      name: viewerId
+    UserId:
+      name: userId
       in: path
       required: true
-      description: Application-scoped viewer identifier (URL-encoded; must not contain raw `/`).
+      description: Application-scoped user identifier (authenticated user ID, or an anonymous cookie/device/session ID; URL-encoded, must not contain raw `/`).
       schema:
         type: string
         minLength: 1
@@ -1074,6 +1200,24 @@ components:
         author_diversity:
           type: boolean
           description: Dampen repeated items from the same author within a single page.
+    DatasetDomain:
+      type: string
+      enum:
+        - general
+        - forum
+        - media
+        - commerce
+        - news
+        - social
+      description: Optional content vertical hint that tailors default ranking behavior for the dataset. Defaults to `general`.
+    DataImprovementMode:
+      type: string
+      enum:
+        - project_private
+        - platform_opt_in
+      description: |-
+        Controls whether de-identified numerical signals from this dataset may contribute to improving Leaflow's
+        shared recommendation quality. Defaults to `project_private`, keeping all signals strictly isolated to the project.
     CreateDatasetRequest:
       type: object
       additionalProperties: false
@@ -1084,6 +1228,10 @@ components:
           type: string
           minLength: 1
           maxLength: 160
+        domain:
+          $ref: "#/components/schemas/DatasetDomain"
+        data_improvement_mode:
+          $ref: "#/components/schemas/DataImprovementMode"
         policy:
           $ref: "#/components/schemas/ServingPolicy"
     UpdateDatasetRequest:
@@ -1101,6 +1249,10 @@ components:
           type: string
           minLength: 1
           maxLength: 160
+        domain:
+          $ref: "#/components/schemas/DatasetDomain"
+        data_improvement_mode:
+          $ref: "#/components/schemas/DataImprovementMode"
         policy:
           $ref: "#/components/schemas/ServingPolicy"
     Dataset:
@@ -1123,6 +1275,10 @@ components:
           type: string
           minLength: 1
           maxLength: 160
+        domain:
+          $ref: "#/components/schemas/DatasetDomain"
+        data_improvement_mode:
+          $ref: "#/components/schemas/DataImprovementMode"
         policy:
           $ref: "#/components/schemas/ServingPolicy"
         revision:
@@ -1165,8 +1321,8 @@ components:
           maxLength: 200
         author_id:
           type: string
-          minLength: 1
           maxLength: 200
+          description: Optional content creator, publisher, or owner identifier (empty string when unattributed).
         title:
           type: string
           maxLength: 200
@@ -1202,15 +1358,14 @@ components:
       type: object
       additionalProperties: false
       required:
-        - author_id
         - published_at
         - public
         - revision
       properties:
         author_id:
           type: string
-          minLength: 1
           maxLength: 200
+          description: Optional content creator, publisher, or owner identifier. Omit for unattributed catalog items.
         title:
           type: string
           maxLength: 200
@@ -1248,7 +1403,6 @@ components:
       additionalProperties: false
       required:
         - item_id
-        - author_id
         - published_at
         - public
         - revision
@@ -1259,8 +1413,8 @@ components:
           maxLength: 200
         author_id:
           type: string
-          minLength: 1
           maxLength: 200
+          description: Optional content creator, publisher, or owner identifier. Omit for unattributed catalog items.
         title:
           type: string
           maxLength: 200
@@ -1309,32 +1463,77 @@ components:
       type: string
       enum:
         - home
+        - following
         - next
         - hot
+    FeedOrder:
+      type: string
+      enum:
+        - recommended
+        - latest
+    FollowingSet:
+      type: object
+      additionalProperties: false
+      properties:
+        author_ids:
+          type: array
+          maxItems: 5000
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        topics:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        tags:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
     FeedRequest:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - user_id
         - session_id
         - scene
         - limit
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
+          description: Authenticated user identifier or persistent anonymous visitor/device identifier within the dataset. Pair with `POST /users:merge` to transfer anonymous state on sign-in.
         session_id:
           type: string
           minLength: 1
           maxLength: 200
+          description: Caller session identifier for pagination deduplication (`recommended`) and attribution analytics.
         scene:
           $ref: "#/components/schemas/FeedScene"
+        order:
+          $ref: "#/components/schemas/FeedOrder"
+          default: recommended
+          description: Ranking strategy. Defaults to `recommended`. `latest` returns a strictly chronological stream with cursor pagination and is supported for `home` and `following` scenes.
         limit:
           type: integer
           format: int64
           minimum: 1
           maximum: 50
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Opaque pagination cursor returned by the previous response. Only valid when `order` is `latest`.
         current_item_id:
           type: string
           minLength: 1
@@ -1399,10 +1598,14 @@ components:
         following_author_ids:
           type: array
           maxItems: 5000
+          description: Optional inline followed author IDs. Mutually exclusive with `following`.
           items:
             type: string
             minLength: 1
             maxLength: 200
+        following:
+          $ref: "#/components/schemas/FollowingSet"
+          description: Optional per-request subscription set overriding stored user following entries for this request. Mutually exclusive with `following_author_ids`.
         blocked_author_ids:
           type: array
           maxItems: 5000
@@ -1453,6 +1656,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/FeedItem"
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Opaque cursor for fetching the next chronological page. Present only when `order` is `latest` and more items may be available.
     FeedbackType:
       type: string
       enum:
@@ -1473,7 +1681,7 @@ components:
       additionalProperties: false
       required:
         - id
-        - viewer_id
+        - user_id
         - item_id
         - type
       properties:
@@ -1482,16 +1690,22 @@ components:
           minLength: 1
           maxLength: 200
           description: Caller-supplied unique event identifier within the dataset.
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
+          description: Authenticated user identifier or persistent anonymous visitor/device identifier within the dataset.
         item_id:
           type: string
           minLength: 1
           maxLength: 200
         type:
           $ref: "#/components/schemas/FeedbackType"
+        session_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Optional user session identifier for organic interactions outside a feed. When `attribution_token` is supplied, the feed session is inherited automatically.
         attribution_token:
           type: string
           minLength: 1
@@ -1507,7 +1721,7 @@ components:
           format: int32
           minimum: 0
           maximum: 86400000
-          description: Optional viewer dwell duration in milliseconds; accepted for `impression`, `click`, and `complete`.
+          description: Optional user dwell duration in milliseconds; accepted for `impression`, `click`, and `complete`.
         occurred_at:
           type: string
           format: date-time
@@ -1532,7 +1746,7 @@ components:
         - scene
         - policy
         - events
-        - viewers
+        - users
       properties:
         type:
           type: string
@@ -1544,7 +1758,7 @@ components:
           type: integer
           format: int64
           minimum: 0
-        viewers:
+        users:
           type: integer
           format: int64
           minimum: 0
@@ -1626,7 +1840,6 @@ components:
           minimum: 1
         author_id:
           type: string
-          minLength: 1
           maxLength: 200
         title:
           type: string
@@ -1693,7 +1906,7 @@ components:
         - unlikes
         - skips
         - hides
-        - unique_viewers
+        - unique_users
         - like_rate
         - skip_rate
       properties:
@@ -1733,7 +1946,7 @@ components:
           type: integer
           format: int64
           minimum: 0
-        unique_viewers:
+        unique_users:
           type: integer
           format: int64
           minimum: 0
@@ -1876,6 +2089,10 @@ components:
           description: Case-insensitive literal substring.
         personalization_status:
           $ref: "#/components/schemas/PersonalizationStatus"
+        domain:
+          $ref: "#/components/schemas/DatasetDomain"
+        data_improvement_mode:
+          $ref: "#/components/schemas/DataImprovementMode"
         created_at:
           $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
         order_by:
@@ -2004,7 +2221,6 @@ components:
           description: Normalized similarity score in `[0, 1]`.
         author_id:
           type: string
-          minLength: 1
           maxLength: 200
         title:
           type: string
@@ -2067,7 +2283,7 @@ components:
         - completes
         - skips
         - hides
-        - unique_viewers
+        - unique_users
         - ctr
         - engagement_rate
         - avg_dwell_ms
@@ -2130,7 +2346,7 @@ components:
           type: integer
           format: int64
           minimum: 0
-        unique_viewers:
+        unique_users:
           type: integer
           format: int64
           minimum: 0
@@ -2168,13 +2384,14 @@ components:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - user_id
         - item_ids
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
+          description: Authenticated user identifier or persistent anonymous visitor/device identifier within the dataset.
         item_ids:
           type: array
           minItems: 1
@@ -2203,10 +2420,14 @@ components:
         following_author_ids:
           type: array
           maxItems: 5000
+          description: Optional inline followed author IDs. Mutually exclusive with `following`.
           items:
             type: string
             minLength: 1
             maxLength: 200
+        following:
+          $ref: "#/components/schemas/FollowingSet"
+          description: Optional per-request subscription set overriding stored user following entries. Mutually exclusive with `following_author_ids`.
         blocked_author_ids:
           type: array
           maxItems: 5000
@@ -2270,13 +2491,13 @@ components:
         - 7d
         - 30d
         - 90d
-    ViewerMaturity:
+    UserMaturity:
       type: string
       enum:
         - cold
         - warming
         - established
-    ViewerActivity:
+    UserActivity:
       type: object
       additionalProperties: false
       required:
@@ -2428,13 +2649,13 @@ components:
         last_interacted_at:
           type: string
           format: date-time
-    SetViewerPreferencesRequest:
+    SetUserPreferencesRequest:
       type: object
       additionalProperties: false
       properties:
         preferred_topics:
           type: array
-          maxItems: 50
+          maxItems: 100
           uniqueItems: true
           items:
             type: string
@@ -2450,7 +2671,7 @@ components:
             maxLength: 64
         blocked_topics:
           type: array
-          maxItems: 50
+          maxItems: 100
           uniqueItems: true
           items:
             type: string
@@ -2464,7 +2685,15 @@ components:
             type: string
             minLength: 1
             maxLength: 64
-    ViewerPreferences:
+        blocked_authors:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+    UserPreferences:
       type: object
       additionalProperties: false
       required:
@@ -2498,16 +2727,110 @@ components:
             type: string
             minLength: 1
             maxLength: 64
+        blocked_authors:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
         updated_at:
           type:
             - string
             - "null"
           format: date-time
-    ViewerProfile:
+    UserFollowing:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - author_ids
+        - topics
+        - tags
+        - updated_at
+      properties:
+        author_ids:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+        topics:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        tags:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        updated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    PatchUserFollowingRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        add:
+          $ref: "#/components/schemas/FollowingSet"
+        remove:
+          $ref: "#/components/schemas/FollowingSet"
+    MergeUsersRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - source_user_id
+        - target_user_id
+      properties:
+        source_user_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Temporary or anonymous user identifier whose state will be merged and retired.
+        target_user_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Permanent destination user identifier receiving the merged state.
+    MergeUsersResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - source_user_id
+        - target_user_id
+        - merged_item_states
+        - merged_follows
+        - merged_at
+      properties:
+        source_user_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        target_user_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        merged_item_states:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of durable item interaction states merged from source to target.
+        merged_follows:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of following entries merged from source to target.
+        merged_at:
+          type: string
+          format: date-time
+    UserProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - user_id
         - window
         - window_start
         - window_end
@@ -2521,7 +2844,7 @@ components:
         - disliked_topics
         - disliked_authors
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
@@ -2537,11 +2860,11 @@ components:
           type: string
           format: date-time
         maturity:
-          $ref: "#/components/schemas/ViewerMaturity"
+          $ref: "#/components/schemas/UserMaturity"
         activity:
-          $ref: "#/components/schemas/ViewerActivity"
+          $ref: "#/components/schemas/UserActivity"
         preferences:
-          $ref: "#/components/schemas/ViewerPreferences"
+          $ref: "#/components/schemas/UserPreferences"
         topics:
           type: array
           items:
@@ -2562,13 +2885,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AuthorAffinity"
-    BatchGetViewerProfilesRequest:
+    BatchGetUserProfilesRequest:
       type: object
       additionalProperties: false
       required:
-        - viewer_ids
+        - user_ids
       properties:
-        viewer_ids:
+        user_ids:
           type: array
           minItems: 1
           maxItems: 50
@@ -2584,33 +2907,33 @@ components:
           format: int64
           minimum: 1
           maximum: 50
-    ViewerListSort:
+    UserListSort:
       type: string
       enum:
         - last_active
         - events
         - likes
-    ViewerSummary:
+    UserSummary:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - user_id
         - maturity
         - activity
         - has_preferences
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
         maturity:
-          $ref: "#/components/schemas/ViewerMaturity"
+          $ref: "#/components/schemas/UserMaturity"
         activity:
-          $ref: "#/components/schemas/ViewerActivity"
+          $ref: "#/components/schemas/UserActivity"
         has_preferences:
           type: boolean
-          description: Whether explicit interests or mute filters are saved for this viewer.
-    ViewerList:
+          description: Whether explicit interests or mute filters are saved for this user.
+    UserList:
       type: object
       additionalProperties: false
       required:
@@ -2623,10 +2946,10 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/ViewerSummary"
+            $ref: "#/components/schemas/UserSummary"
         pagination:
           $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
-    ViewerProfileList:
+    UserProfileList:
       type: object
       additionalProperties: false
       required:
@@ -2635,15 +2958,15 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/ViewerProfile"
-    SimilarViewer:
+            $ref: "#/components/schemas/UserProfile"
+    SimilarUser:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - user_id
         - score
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
@@ -2653,15 +2976,15 @@ components:
           minimum: 0
           maximum: 1
           description: Normalized taste similarity score in `[0, 1]`.
-    SimilarViewerList:
+    SimilarUserList:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - user_id
         - generated_at
         - items
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
@@ -2671,8 +2994,8 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/SimilarViewer"
-    ViewerInteraction:
+            $ref: "#/components/schemas/SimilarUser"
+    UserInteraction:
       type: object
       additionalProperties: false
       required:
@@ -2712,16 +3035,16 @@ components:
         last_interacted_at:
           type: string
           format: date-time
-    ViewerInteractionList:
+    UserInteractionList:
       type: object
       additionalProperties: false
       required:
-        - viewer_id
+        - user_id
         - window
         - items
         - pagination
       properties:
-        viewer_id:
+        user_id:
           type: string
           minLength: 1
           maxLength: 200
@@ -2730,6 +3053,6 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/ViewerInteraction"
+            $ref: "#/components/schemas/UserInteraction"
         pagination:
           $ref: ../../type/v1/pagination.yaml#/components/schemas/CursorPagination
