@@ -1,0 +1,3435 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Matchmaking API
+  version: 1.0.0
+  description: |-
+    Project-scoped multi-tenant matchmaking API for game backends, server allocators, and management consoles.
+    Each project is an isolated tenant identified solely by its verified IAM project scoped token (`bearerAuth`);
+    request paths never carry `project_id`.
+
+    ## Authentication & Authorization
+
+    Every REST request carries an IAM project scoped token (`bearerAuth`). Permissions:
+    - `matchmaking:enablement.create` — enable or disable Matchmaking for the project.
+    - `matchmaking:config.read` — inspect enablement, built-in rule templates, queues, profiles, and event sinks.
+    - `matchmaking:config.manage` — create, update, or delete queues, profiles, and event sinks.
+    - `matchmaking:ticket.read` — inspect tickets, matches, backfills, and subscribe to real-time event streams.
+    - `matchmaking:ticket.write` — submit, cancel, or accept tickets, complete or abort match assignment, manage backfills, and acknowledge events.
+    - `matchmaking:metrics.read` — query live queue depths, aggregated metrics, breakdowns, rule diagnostics, and 90-day audit history.
+
+    ## Typical Workflow
+
+    1. **Enable the service** for a project via `POST /api/v1/enablement` (check readiness with `GET /api/v1/enablement`).
+    2. **Author and test rules**: start from `GET /api/v1/rule-templates`, validate drafts with `POST /api/v1/profiles:validate`, dry-run sample lobbies with `POST /api/v1/profiles:simulate`, and publish an immutable version via `POST /api/v1/profiles`.
+    3. **Configure a queue** via `POST /api/v1/queues`, binding `active_profile_id` (and optionally a `canary_profile_id` for percentage or partition-based rollout) plus `assignment_policy`, `attribute_schema`, and timeouts.
+    4. **Match players**: submit solo or party tickets via `POST /api/v1/tickets` (optionally into up to 8 queues simultaneously).
+    5. **Consume lifecycle events** over SSE, WebSocket, or signed outbound webhooks (`EventSinks`).
+    6. **Ready check & game-server assignment**: when configured, confirm player readiness with `POST /api/v1/tickets/{ticketId}:accept`, then attach game-server connection info via `POST /api/v1/matches/{matchId}:assign` (or return players to the queue with priority boost via `:abort`).
+    7. **Backfill open slots**: let automatic backfill open sessions for partial matches or manage manual backfills via `/api/v1/backfills`.
+
+    ## Real-Time Event Streams
+
+    Real-time lifecycle events are delivered on dedicated streaming endpoints outside `/api/v1/`:
+    - **Server-Sent Events (SSE)**: `GET https://matchmaking.leaflow.cloud/events` with `Authorization: Bearer <token>`, optional `Last-Event-ID` header or `cursor` query parameter for replay, optional comma-separated `queue_ids`, and optional `consumer_group` + `consumer_name` for competing-consumer delivery (acknowledge via `POST /api/v1/events:ack`).
+    - **WebSocket**: `GET wss://matchmaking.leaflow.cloud/ws` using first-frame authentication `{"type":"auth","token":"<token>"}`, followed by `{"type":"subscribe","cursor":"...","queue_ids":[...],"consumer_group":"...","consumer_name":"..."}`, `{"type":"ack","consumer_group":"...","event_ids":[...]}`, and `{"type":"ping"}`.
+
+    Emitted event types:
+    - Tickets: `ticket.searching`, `ticket.requeued`, `ticket.timed_out`, `ticket.cancelled`, `ticket.failed`
+    - Matches: `match.potential_created`, `match.accept_updated`, `match.accept_completed`, `match.allocating`, `match.completed`, `match.aborted`
+    - Backfills: `backfill.applied`, `backfill.fulfilled`, `backfill.expired`
+    - Queue pressure: `queue.threshold_crossed`
+
+    ## Outbound Webhooks
+
+    Configure webhook subscriptions under `/api/v1/event-sinks` using exact event names, prefix wildcards (such as `match.*`), or `*`.
+    Every delivery includes `X-Leaflow-Event-Id`, `X-Leaflow-Event-Type`, `X-Leaflow-Timestamp` (Unix seconds), and
+    `X-Leaflow-Signature` computed as `v1=<hex(HMAC-SHA256(signing_secret, "<timestamp>.<body>"))>`.
+    Verify signatures using constant-time comparison and enforce a timestamp tolerance window.
+
+    ## Error Reasons
+
+    Failures use the shared error envelope. Key machine-readable `reason` values include:
+    - Enablement: `MATCHMAKING_ENABLEMENT_NOT_ACTIVE` (403), `ENABLEMENT_SUSPENDED` (403), `ENABLEMENT_ALREADY_EXISTS` (409), `ENABLEMENT_NOT_ENABLED` (409).
+    - Queues & Profiles: `MATCHMAKING_QUEUE_NOT_FOUND` (404), `MATCHMAKING_QUEUE_ALREADY_EXISTS` (409), `MATCHMAKING_QUEUE_NOT_ACCEPTING` (409), `MATCHMAKING_QUEUE_NOT_EMPTY` (409), `MATCHMAKING_QUEUE_QUOTA_EXCEEDED` (409), `MATCHMAKING_PROFILE_NOT_FOUND` (404), `MATCHMAKING_PROFILE_INVALID` (400).
+    - Tickets: `MATCHMAKING_TICKET_NOT_FOUND` (404), `MATCHMAKING_TICKET_NOT_CANCELLABLE` (409), `MATCHMAKING_ENTITY_ALREADY_QUEUED` (409, includes `metadata.existing_ticket_id`), `MATCHMAKING_ACTIVE_TICKET_QUOTA_EXCEEDED` (409).
+    - Matches & Acceptance: `MATCHMAKING_MATCH_NOT_FOUND` (404), `MATCHMAKING_MATCH_INVALID_STATE` (409), `MATCHMAKING_MATCH_CLAIM_CONFLICT` (409), `MATCHMAKING_ACCEPTANCE_INVALID` (400).
+    - Backfills & Event Sinks: `MATCHMAKING_BACKFILL_NOT_FOUND` (404), `MATCHMAKING_BACKFILL_VERSION_CONFLICT` (409), `MATCHMAKING_EVENT_SINK_NOT_FOUND` (404), `MATCHMAKING_EVENT_SINK_ALREADY_EXISTS` (409).
+    - Analytics: `MATCHMAKING_ANALYTICS_QUERY_INVALID` (400), `MATCHMAKING_ANALYTICS_UNAVAILABLE` (503).
+servers:
+  - url: https://matchmaking.leaflow.cloud
+    description: Leaflow Cloud Matchmaking API
+security:
+  - bearerAuth: []
+tags:
+  - name: Enablement
+    description: Project activation status and service enablement lifecycle.
+  - name: Queues
+    description: Queue configuration, attribute schema evolution, canary routing, and assignment policies.
+  - name: Profiles
+    description: Immutable versioned match profiles, built-in rule templates, static validation, and offline simulation.
+  - name: EventSinks
+    description: Outbound webhook event subscriptions with managed HMAC signing secrets and delivery testing.
+  - name: Tickets
+    description: Idempotent ticket submission, batch lookup, cancellation, and ready-check acceptance.
+  - name: Matches
+    description: Match inspection and external game-server assignment completion or abort.
+  - name: Backfills
+    description: Manual and automatic backfill session management and heartbeats.
+  - name: Events
+    description: Consumer group event acknowledgement.
+  - name: Metrics
+    description: Real-time queue watermarks, historical performance summaries, synchronized time series, multi-dimensional breakdowns, and rule diagnostics.
+  - name: Analytics
+    description: Bounded 90-day match and ticket lifecycle audit history.
+paths:
+  /api/v1/enablement:
+    get:
+      operationId: get-enablement
+      tags: [Enablement]
+      summary: Get project enablement
+      description: Returns the current project's Matchmaking enablement status and quotas. Returns `status=inactive` when the service has never been enabled.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enablement"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-enablement
+      tags: [Enablement]
+      summary: Enable Matchmaking
+      description: |-
+        Requires `matchmaking:enablement.create`. Initiates Matchmaking enablement for the authenticated project
+        by creating a zero-upfront Billing Checkout Session under the project's billing account. Returns `202` with
+        `status: pending` and `checkout_session_id`; the enablement becomes `active` once checkout completes and
+        Billing accepts the order. Returns `409` (`ENABLEMENT_ALREADY_EXISTS`) when already pending, active, or suspended.
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEnablementResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-enablement
+      tags: [Enablement]
+      summary: Disable Matchmaking
+      description: |-
+        Requires `matchmaking:enablement.create`. Immediately disables an active Matchmaking enablement and cancels
+        its Billing subscription while preserving existing queue, profile, and event sink definitions. Returns `403`
+        (`ENABLEMENT_SUSPENDED`) when suspended by platform operations and `409` (`ENABLEMENT_NOT_ENABLED`) when not currently active.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteEnablementResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/rule-templates:
+    get:
+      operationId: list-rule-templates
+      tags: [Profiles]
+      summary: List built-in rule templates
+      description: Returns ready-to-use declarative RuleSet templates for common game genres including BedWars, SkyWars, Battle Royale, MOBA 5v5, and Asymmetric 1v4.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuleTemplateList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/queues:
+    get:
+      operationId: list-queues
+      tags: [Queues]
+      summary: List queues
+      description: Lists queues in the current project, ordered newest first.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Optional comma-separated queue status filter.
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 3
+            items:
+              $ref: "#/components/schemas/QueueStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-queue
+      tags: [Queues]
+      summary: Create a queue
+      description: Creates a new matchmaking queue in the current project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateQueueRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Queue"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/queues/{queueId}:
+    parameters:
+      - $ref: "#/components/parameters/QueueId"
+    get:
+      operationId: get-queue
+      tags: [Queues]
+      summary: Get a queue
+      description: Returns configuration, active and canary profile bindings, attribute schema, and lifecycle status for a single queue.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Queue"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-queue
+      tags: [Queues]
+      summary: Update a queue
+      description: Updates queue lifecycle status, active or canary profile routing, timeouts, additive attribute schema fields, or pressure thresholds. Set `canary_profile_id` or `pressure_thresholds` to `null` to clear them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateQueueRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Queue"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-queue
+      tags: [Queues]
+      summary: Delete a queue
+      description: Deletes a queue that has no active tickets, in-transition matches, or open backfills. Returns 409 `MATCHMAKING_QUEUE_NOT_EMPTY` while traffic is still active.
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/profiles:
+    get:
+      operationId: list-profiles
+      tags: [Profiles]
+      summary: List match profiles
+      description: Lists immutable match profile versions in the current project, optionally filtered by profile name.
+      parameters:
+        - name: name
+          in: query
+          required: false
+          description: Exact profile name filter.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchProfileList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-profile
+      tags: [Profiles]
+      summary: Create a new match profile version
+      description: Publishes an immutable new version for the given profile name with an atomically incremented version number.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMatchProfileRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchProfile"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/profiles/{profileId}:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    get:
+      operationId: get-profile
+      tags: [Profiles]
+      summary: Get a match profile
+      description: Returns an immutable match profile version, including its declarative RuleSet, evaluator tuning, and optional backfill or acceptance policies.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchProfile"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/profiles:validate:
+    post:
+      operationId: validate-profile
+      tags: [Profiles]
+      summary: Validate a RuleSet
+      description: Runs static semantic validation on a RuleSet draft, optionally cross-checking attribute types against an existing queue's attribute schema.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValidateProfileRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidateProfileResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/profiles:simulate:
+    post:
+      operationId: simulate-profile
+      tags: [Profiles]
+      summary: Simulate a RuleSet offline
+      description: Executes a deterministic dry-run matchmaking evaluation against sample tickets and backfills, returning proposed matches, rule diagnostics, and compute time without mutating live queue state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulateProfileRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimulateProfileResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/event-sinks:
+    get:
+      operationId: list-event-sinks
+      tags: [EventSinks]
+      summary: List event sinks
+      description: Lists configured outbound webhook event sinks in the current project. Signing secrets are never returned by list or get operations.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventSinkList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-event-sink
+      tags: [EventSinks]
+      summary: Create an event sink
+      description: Creates a webhook event sink and generates a unique HMAC-SHA256 signing secret returned once in the response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEventSinkRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventSinkWithSecret"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/event-sinks/{sinkId}:
+    parameters:
+      - $ref: "#/components/parameters/SinkId"
+    get:
+      operationId: get-event-sink
+      tags: [EventSinks]
+      summary: Get an event sink
+      description: Returns metadata and event filters for a single webhook event sink without exposing its signing secret.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventSink"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-event-sink
+      tags: [EventSinks]
+      summary: Update an event sink
+      description: Updates the name, subscribed queues, target URL, event type filters, or enabled state of an existing webhook event sink.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEventSinkRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventSink"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-event-sink
+      tags: [EventSinks]
+      summary: Delete an event sink
+      description: Permanently removes a webhook event sink and stops further deliveries to its endpoint.
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/event-sinks/{sinkId}:rotateSecret:
+    parameters:
+      - $ref: "#/components/parameters/SinkId"
+    post:
+      operationId: rotate-event-sink-secret
+      tags: [EventSinks]
+      summary: Rotate an event sink signing secret
+      description: Replaces the HMAC-SHA256 signing secret for this webhook immediately. The new secret is returned once and cannot be retrieved again.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventSinkWithSecret"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/event-sinks/{sinkId}:test:
+    parameters:
+      - $ref: "#/components/parameters/SinkId"
+    post:
+      operationId: test-event-sink
+      tags: [EventSinks]
+      summary: Send a test webhook delivery
+      description: Sends a signed synthetic `sink.test` event to the configured endpoint and reports HTTP status and latency.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestEventSinkResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/tickets:
+    post:
+      operationId: create-ticket
+      tags: [Tickets]
+      summary: Create a matchmaking ticket
+      description: Submits a matchmaking ticket into one to eight queues. Reusing the same `ticket_id` is idempotent and returns the existing ticket. Returns 409 `MATCHMAKING_ENTITY_ALREADY_QUEUED` with `metadata.existing_ticket_id` when a member is already queued.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTicketRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/tickets:batchGet:
+    post:
+      operationId: batch-get-tickets
+      tags: [Tickets]
+      summary: Batch get tickets
+      description: Retrieves up to 200 tickets in a single request. Missing or expired ticket IDs are omitted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchGetTicketsRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketBatchResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/tickets/{ticketId}:
+    parameters:
+      - $ref: "#/components/parameters/TicketId"
+    get:
+      operationId: get-ticket
+      tags: [Tickets]
+      summary: Get a ticket
+      description: Returns current ticket state, active match lease, game-server assignment (when completed), and lifecycle timestamps. Tickets remain readable after reaching a terminal state until `terminal_retention_seconds` elapses.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/tickets/{ticketId}:cancel:
+    parameters:
+      - $ref: "#/components/parameters/TicketId"
+    post:
+      operationId: cancel-ticket
+      tags: [Tickets]
+      summary: Cancel a ticket
+      description: Cancels a ticket while it is still searching.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelTicketRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/tickets/{ticketId}:accept:
+    parameters:
+      - $ref: "#/components/parameters/TicketId"
+    post:
+      operationId: accept-ticket
+      tags: [Tickets]
+      summary: Submit ready-check acceptance
+      description: Records an `accept` or `reject` decision for one or all members of a ticket currently in `requires_acceptance`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceptTicketRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Match"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/matches/{matchId}:
+    parameters:
+      - $ref: "#/components/parameters/MatchId"
+    get:
+      operationId: get-match
+      tags: [Matches]
+      summary: Get a match
+      description: Returns team rosters, quality score, selected region, acceptance progress, applied relaxations, and game-server assignment for a match.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Match"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/matches/{matchId}:assign:
+    parameters:
+      - $ref: "#/components/parameters/MatchId"
+    post:
+      operationId: assign-match
+      tags: [Matches]
+      summary: Complete external server assignment
+      description: Attaches game server connection info to an allocating match and completes all member tickets.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignMatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Match"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/matches/{matchId}:abort:
+    parameters:
+      - $ref: "#/components/parameters/MatchId"
+    post:
+      operationId: abort-match
+      tags: [Matches]
+      summary: Abort match allocation
+      description: Aborts an allocating match, re-queues tickets with priority boost, and optionally excludes `failed_region` during cooldown.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AbortMatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Match"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/backfills:
+    get:
+      operationId: list-backfills
+      tags: [Backfills]
+      summary: List open backfills
+      description: Lists currently open backfill requests for a queue, optionally filtered by partition key, game session ID, or mode.
+      parameters:
+        - name: queue_id
+          in: query
+          required: true
+          description: Queue UUID.
+          schema:
+            type: string
+            format: uuid
+        - name: partition_key
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: session_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: mode
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/BackfillMode"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackfillList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-backfill
+      tags: [Backfills]
+      summary: Create a backfill request
+      description: Opens a manual backfill session for an active game server with open team slots. Reusing the same `backfill_id` is idempotent and returns the existing open backfill.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBackfillRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Backfill"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/backfills/{backfillId}:
+    parameters:
+      - $ref: "#/components/parameters/BackfillId"
+    get:
+      operationId: get-backfill
+      tags: [Backfills]
+      summary: Get a backfill request
+      description: Returns current slot occupancy, team statistics, state, version, and liveness timestamps for a backfill session.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Backfill"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-backfill
+      tags: [Backfills]
+      summary: Update a backfill request
+      description: Updates open slots, team stats, attributes, or metadata using optimistic version locking.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBackfillRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Backfill"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-backfill
+      tags: [Backfills]
+      summary: Stop a backfill request
+      description: Closes an open backfill session so it no longer receives backfill patches.
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/backfills/{backfillId}:heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/BackfillId"
+    post:
+      operationId: heartbeat-backfill
+      tags: [Backfills]
+      summary: Heartbeat a backfill request
+      description: Refreshes the liveness timestamp of an open backfill request.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Backfill"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/events:ack:
+    post:
+      operationId: ack-events
+      tags: [Events]
+      summary: Acknowledge stream events
+      description: Acknowledges processed event IDs for a consumer group.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AckEventsRequest"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/metrics/realtime:
+    get:
+      operationId: get-realtime-metrics
+      tags: [Metrics]
+      summary: Get real-time queue watermarks
+      description: Returns sub-second live queue depths including waiting tickets, waiting players, in-transition matches (accepting and allocating), oldest wait duration, and open backfill slots.
+      parameters:
+        - name: queue_ids
+          in: query
+          required: false
+          description: Optional comma-separated list of queue UUIDs. Defaults to all queues in the project.
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RealtimeMetricsResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/metrics/summary:
+    get:
+      operationId: get-metrics-summary
+      tags: [Metrics]
+      summary: Get aggregated matchmaking summary
+      description: Returns ticket funnel totals, match quality and fill rates, wait-time percentiles (P50/P95/P99), acceptance rates, backfill efficiency, and metered usage over the requested time window.
+      parameters:
+        - $ref: "#/components/parameters/QueueIdQuery"
+        - $ref: "#/components/parameters/ProfileVersionQuery"
+        - $ref: "#/components/parameters/PartitionKeyQuery"
+        - $ref: "#/components/parameters/PartySizeBucketQuery"
+        - $ref: "#/components/parameters/SelectedRegionQuery"
+        - $ref: "#/components/parameters/FromQuery"
+        - $ref: "#/components/parameters/ToQuery"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsSummary"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/metrics/timeseries:
+    get:
+      operationId: get-metrics-timeseries
+      tags: [Metrics]
+      summary: Get synchronized metrics time series
+      description: Returns bucketed ticket throughput, wait-time percentiles, match formation and fill rates, and aligned historical queue watermarks.
+      parameters:
+        - $ref: "#/components/parameters/QueueIdQuery"
+        - $ref: "#/components/parameters/ProfileVersionQuery"
+        - $ref: "#/components/parameters/PartitionKeyQuery"
+        - $ref: "#/components/parameters/PartySizeBucketQuery"
+        - $ref: "#/components/parameters/SelectedRegionQuery"
+        - $ref: "#/components/parameters/FromQuery"
+        - $ref: "#/components/parameters/ToQuery"
+        - $ref: "#/components/parameters/GranularityQuery"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsTimeseriesResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/metrics/breakdowns:
+    get:
+      operationId: get-metrics-breakdowns
+      tags: [Metrics]
+      summary: Get multi-dimensional metric breakdowns
+      description: Groups matchmaking performance by queue, partition, profile version (for canary A/B comparison), selected region, or party size bucket.
+      parameters:
+        - name: group_by
+          in: query
+          required: true
+          description: Dimension to group metrics by.
+          schema:
+            $ref: "#/components/schemas/BreakdownDimension"
+        - $ref: "#/components/parameters/QueueIdQuery"
+        - $ref: "#/components/parameters/ProfileVersionQuery"
+        - $ref: "#/components/parameters/PartitionKeyQuery"
+        - $ref: "#/components/parameters/PartySizeBucketQuery"
+        - $ref: "#/components/parameters/SelectedRegionQuery"
+        - $ref: "#/components/parameters/FromQuery"
+        - $ref: "#/components/parameters/ToQuery"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            default: 50
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsBreakdownResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/metrics/diagnostics:
+    get:
+      operationId: get-metrics-diagnostics
+      tags: [Metrics]
+      summary: Get rule evaluation diagnostics
+      description: Ranks top rule rejections, applied relaxations, aborted regions, and team/role packing failures over the requested window.
+      parameters:
+        - $ref: "#/components/parameters/QueueIdQuery"
+        - $ref: "#/components/parameters/ProfileVersionQuery"
+        - $ref: "#/components/parameters/PartitionKeyQuery"
+        - name: category
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/DiagnosticCategory"
+        - $ref: "#/components/parameters/FromQuery"
+        - $ref: "#/components/parameters/ToQuery"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            default: 50
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsDiagnosticsResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/analytics/matches:
+    get:
+      operationId: list-match-history
+      tags: [Analytics]
+      summary: Search historical match audit records
+      description: Queries up to 90 days of match lifecycle history (max 31 days per request) using cursor pagination.
+      parameters:
+        - $ref: "#/components/parameters/QueueIdQuery"
+        - name: match_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._-]{1,128}$"
+        - $ref: "#/components/parameters/ProfileVersionQuery"
+        - $ref: "#/components/parameters/PartitionKeyQuery"
+        - $ref: "#/components/parameters/SelectedRegionQuery"
+        - name: match_state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [completed, aborted]
+        - $ref: "#/components/parameters/FromQuery"
+        - $ref: "#/components/parameters/ToQuery"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchHistoryList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/analytics/tickets:
+    get:
+      operationId: list-ticket-history
+      tags: [Analytics]
+      summary: Search historical ticket audit records
+      description: Queries up to 90 days of ticket lifecycle history (max 31 days per request) using cursor pagination.
+      parameters:
+        - $ref: "#/components/parameters/QueueIdQuery"
+        - name: ticket_id
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._-]{1,128}$"
+        - $ref: "#/components/parameters/ProfileVersionQuery"
+        - $ref: "#/components/parameters/PartitionKeyQuery"
+        - $ref: "#/components/parameters/PartySizeBucketQuery"
+        - name: terminal_state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [completed, cancelled, timed_out, failed]
+        - $ref: "#/components/parameters/FromQuery"
+        - $ref: "#/components/parameters/ToQuery"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketHistoryList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  parameters:
+    QueueId:
+      name: queueId
+      in: path
+      required: true
+      description: Queue UUID.
+      schema:
+        type: string
+        format: uuid
+    ProfileId:
+      name: profileId
+      in: path
+      required: true
+      description: MatchProfile UUID.
+      schema:
+        type: string
+        format: uuid
+    SinkId:
+      name: sinkId
+      in: path
+      required: true
+      description: EventSink UUID.
+      schema:
+        type: string
+        format: uuid
+    TicketId:
+      name: ticketId
+      in: path
+      required: true
+      description: Ticket identifier.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{1,128}$"
+    MatchId:
+      name: matchId
+      in: path
+      required: true
+      description: Match identifier.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{1,128}$"
+    BackfillId:
+      name: backfillId
+      in: path
+      required: true
+      description: Backfill identifier.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{1,128}$"
+    QueueIdQuery:
+      name: queue_id
+      in: query
+      required: false
+      description: Optional queue UUID filter.
+      schema:
+        type: string
+        format: uuid
+    ProfileVersionQuery:
+      name: profile_version
+      in: query
+      required: false
+      description: Optional match profile version number filter.
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+    PartitionKeyQuery:
+      name: partition_key
+      in: query
+      required: false
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    PartySizeBucketQuery:
+      name: party_size_bucket
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: ["1", "2", "3", "4", "5+"]
+    SelectedRegionQuery:
+      name: selected_region
+      in: query
+      required: false
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    FromQuery:
+      name: from
+      in: query
+      required: false
+      description: Inclusive UTC start timestamp. Defaults to 1 hour before `to` (24 hours for analytics history).
+      schema:
+        type: string
+        format: date-time
+    ToQuery:
+      name: to
+      in: query
+      required: false
+      description: Exclusive UTC end timestamp. Defaults to current UTC time.
+      schema:
+        type: string
+        format: date-time
+    GranularityQuery:
+      name: granularity
+      in: query
+      required: false
+      description: Time-series bucket granularity. Defaults to `1m`.
+      schema:
+        $ref: "#/components/schemas/TimeGranularity"
+
+  schemas:
+    OffsetPagination:
+      allOf:
+        - $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+        - type: object
+          required:
+            - total_count
+    CursorPagination:
+      $ref: ../../type/v1/pagination.yaml#/components/schemas/CursorPagination
+
+    JsonObject:
+      type: object
+      additionalProperties: true
+
+    AttributeValue:
+      description: Strongly typed attribute value represented natively in JSON as number, string, boolean, or string array.
+      oneOf:
+        - type: number
+          format: double
+        - type: string
+        - type: boolean
+        - type: array
+          items:
+            type: string
+
+    AttributeMap:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/AttributeValue"
+
+    EnablementStatus:
+      type: string
+      description: |-
+        Project service enablement lifecycle state:
+        - `inactive` — Matchmaking has never been enabled for the project.
+        - `pending` — Checkout session opened and awaiting order settlement.
+        - `active` — Enabled and accepting matchmaking traffic.
+        - `suspended` — Temporarily suspended by platform operations.
+        - `failed` — Activation failed (see `failure_reason`).
+        - `ended` — Disabled by the project or billing cancellation.
+      enum: [inactive, pending, active, suspended, failed, ended]
+
+    EnablementFailureReason:
+      type: string
+      description: Machine-readable cause when enablement enters `failed`.
+      enum: [checkout_expired, order_declined, order_canceled, order_expired]
+
+    Enablement:
+      type: object
+      additionalProperties: false
+      required:
+        - project_id
+        - status
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/EnablementStatus"
+        failure_reason:
+          type: [string, "null"]
+          enum: [checkout_expired, order_declined, order_canceled, order_expired, null]
+        plan_id:
+          type: [string, "null"]
+          format: uuid
+        checkout_session_id:
+          type: [string, "null"]
+          format: uuid
+        order_id:
+          type: [string, "null"]
+          format: uuid
+        subscription_id:
+          type: [string, "null"]
+          format: uuid
+        subscription_item_id:
+          type: [string, "null"]
+          format: uuid
+        max_active_tickets:
+          type: [integer, "null"]
+          format: int64
+        max_queues:
+          type: [integer, "null"]
+          format: int32
+        activated_at:
+          type: [string, "null"]
+          format: date-time
+        ended_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: [string, "null"]
+          format: date-time
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+
+    CreateEnablementResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - enablement
+        - checkout_session_id
+      properties:
+        enablement:
+          $ref: "#/components/schemas/Enablement"
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type: [string, "null"]
+          format: uuid
+
+    DeleteEnablementResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - enablement
+      properties:
+        enablement:
+          $ref: "#/components/schemas/Enablement"
+        cancellation_id:
+          type: [string, "null"]
+          format: uuid
+
+    QueueStatus:
+      type: string
+      description: |-
+        Queue traffic lifecycle:
+        - `active` — Accepts new tickets and forms matches.
+        - `draining` — Rejects new tickets (`MATCHMAKING_QUEUE_NOT_ACCEPTING`) while continuing to match existing waiting tickets.
+        - `archived` — Inactive and not accepting traffic.
+      enum: [active, draining, archived]
+
+    AssignmentMode:
+      type: string
+      description: |-
+        How game-server connection info is attached after a match is formed:
+        - `none` — Matches complete immediately once accepted (no external allocator step).
+        - `external` — Matches enter `allocating` and await `POST /api/v1/matches/{matchId}:assign` or `:abort`.
+      enum: [none, external]
+
+    EntityUniqueness:
+      type: string
+      description: |-
+        Duplicate-member guard applied when submitting tickets with `members`:
+        - `per_project` — Each `entity_id` may belong to at most one active ticket in the project.
+        - `per_queue` — Each `entity_id` may appear at most once per queue.
+        - `none` — No duplicate-member enforcement.
+      enum: [per_project, per_queue, none]
+
+    AttributeType:
+      type: string
+      description: Declared value type for a queue attribute field (`number`, `text`, `boolean`, or `string_list`).
+      enum: [number, text, boolean, string_list]
+
+    AttributeSchemaField:
+      type: object
+      description: Declares a typed ticket/member attribute validated on submission and usable in RuleSet filters and rules.
+      additionalProperties: false
+      required: [name, type]
+      properties:
+        name:
+          type: string
+          description: Attribute key name referenced by tickets and rules.
+          minLength: 1
+          maxLength: 64
+        type:
+          $ref: "#/components/schemas/AttributeType"
+        required:
+          type: boolean
+          description: When `true`, tickets submitted to this queue must include this attribute.
+        indexed:
+          type: boolean
+          description: Hints that this attribute is frequently queried by range or equality rules.
+        bucket_size:
+          type: number
+          format: double
+          description: Optional numeric quantization bucket width (for example `100` for MMR bands).
+          minimum: 0
+
+    AssignmentPolicy:
+      type: object
+      description: Controls external game-server allocation timeouts and region failure cooldowns.
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          $ref: "#/components/schemas/AssignmentMode"
+        timeout_seconds:
+          type: integer
+          format: int32
+          description: Maximum seconds a match may remain in `allocating` before automatically aborting and re-queuing tickets.
+          minimum: 1
+          maximum: 3600
+        exclude_aborted_region_seconds:
+          type: integer
+          format: int32
+          description: Duration in seconds to avoid re-selecting a `failed_region` reported by `:abort`.
+          minimum: 0
+          maximum: 600
+
+    PressureThresholds:
+      type: object
+      description: Optional queue depth or wait-time alert thresholds that emit `queue.threshold_crossed` events.
+      additionalProperties: false
+      properties:
+        entities_gt:
+          type: integer
+          format: int64
+          description: Emit an event when waiting players in a partition exceed this count.
+          minimum: 0
+        oldest_wait_ms_gt:
+          type: integer
+          format: int64
+          description: Emit an event when the oldest waiting ticket age exceeds this duration in milliseconds.
+          minimum: 0
+        cooldown_seconds:
+          type: integer
+          format: int32
+          description: Minimum seconds between consecutive threshold events for the same partition.
+          minimum: 5
+          maximum: 3600
+
+    Queue:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - project_id
+        - name
+        - status
+        - canary_percent
+        - canary_partitions
+        - assignment_policy
+        - entity_uniqueness
+        - attribute_schema
+        - partition_keys
+        - request_timeout_seconds
+        - max_ticket_timeout_seconds
+        - terminal_retention_seconds
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/QueueStatus"
+        active_profile_id:
+          type: [string, "null"]
+          format: uuid
+        canary_profile_id:
+          type: [string, "null"]
+          format: uuid
+        canary_percent:
+          type: integer
+          format: int32
+        canary_partitions:
+          type: array
+          items:
+            type: string
+        assignment_policy:
+          $ref: "#/components/schemas/AssignmentPolicy"
+        entity_uniqueness:
+          $ref: "#/components/schemas/EntityUniqueness"
+        attribute_schema:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttributeSchemaField"
+        partition_keys:
+          type: array
+          items:
+            type: string
+        request_timeout_seconds:
+          type: integer
+          format: int32
+        max_ticket_timeout_seconds:
+          type: integer
+          format: int32
+        terminal_retention_seconds:
+          type: integer
+          format: int32
+        pressure_thresholds:
+          anyOf:
+            - $ref: "#/components/schemas/PressureThresholds"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    QueueList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Queue"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    CreateQueueRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        active_profile_id:
+          type: string
+          format: uuid
+        canary_profile_id:
+          type: string
+          format: uuid
+        canary_percent:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        canary_partitions:
+          type: array
+          items:
+            type: string
+        assignment_policy:
+          $ref: "#/components/schemas/AssignmentPolicy"
+        entity_uniqueness:
+          $ref: "#/components/schemas/EntityUniqueness"
+        attribute_schema:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttributeSchemaField"
+        partition_keys:
+          type: array
+          items:
+            type: string
+        request_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 43200
+        max_ticket_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 43200
+        terminal_retention_seconds:
+          type: integer
+          format: int32
+          minimum: 30
+          maximum: 86400
+        pressure_thresholds:
+          $ref: "#/components/schemas/PressureThresholds"
+
+    UpdateQueueRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          $ref: "#/components/schemas/QueueStatus"
+        active_profile_id:
+          type: string
+          format: uuid
+        canary_profile_id:
+          type: [string, "null"]
+          format: uuid
+        canary_percent:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        canary_partitions:
+          type: array
+          items:
+            type: string
+        assignment_policy:
+          $ref: "#/components/schemas/AssignmentPolicy"
+        attribute_schema:
+          type: array
+          description: Additive-only evolution of queue attribute schema (existing fields cannot change type or be removed).
+          items:
+            $ref: "#/components/schemas/AttributeSchemaField"
+        request_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 43200
+        max_ticket_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 43200
+        terminal_retention_seconds:
+          type: integer
+          format: int32
+          minimum: 30
+          maximum: 86400
+        pressure_thresholds:
+          anyOf:
+            - $ref: "#/components/schemas/PressureThresholds"
+            - type: "null"
+
+    EvaluatorMode:
+      type: string
+      description: |-
+        Proposal conflict-resolution strategy when a ticket is eligible for multiple candidate matches:
+        - `first_win` — Commits the first valid match immediately for lowest latency.
+        - `highest_score` — Collects candidate matches over `evaluator_window_ms` and selects the highest `quality_score`.
+      enum: [first_win, highest_score]
+
+    BackfillMode:
+      type: string
+      description: |-
+        How open match slots are backfilled:
+        - `manual` — Game servers open, update, heartbeat, and close backfill sessions explicitly via `/api/v1/backfills`.
+        - `automatic` — Partial matches with at least `min_open_slots` automatically open a backfill session once assigned.
+      enum: [manual, automatic]
+
+    BackfillPriority:
+      type: string
+      description: Priority of filling existing backfill sessions relative to forming brand-new matches (`high`, `normal`, or `low`).
+      enum: [high, normal, low]
+
+    BackfillPolicy:
+      type: object
+      description: Configures automatic or manual backfill behavior for matches produced by a profile.
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          $ref: "#/components/schemas/BackfillMode"
+        auto_ttl_seconds:
+          type: integer
+          format: int32
+          description: Lifetime in seconds for automatically created backfill sessions.
+          minimum: 5
+          maximum: 3600
+        min_open_slots:
+          type: integer
+          format: int32
+          description: Minimum open slots required in a partial match to trigger automatic backfill.
+          minimum: 1
+        priority:
+          $ref: "#/components/schemas/BackfillPriority"
+
+    AcceptancePolicy:
+      type: object
+      description: Optional ready-check policy requiring players to confirm matches before allocation or completion.
+      additionalProperties: false
+      required: [timeout_seconds]
+      properties:
+        timeout_seconds:
+          type: integer
+          format: int32
+          description: Seconds players have to call `:accept` before the match times out and consenting tickets are re-queued.
+          minimum: 1
+          maximum: 600
+        requeue_priority_boost_seconds:
+          type: integer
+          format: int32
+          description: Virtual wait-time bonus (in seconds) granted to innocent tickets re-queued after another player rejects or times out.
+          minimum: 0
+          maximum: 600
+
+    FilterCondition:
+      type: object
+      description: Attribute predicate restricting which tickets can enter a pool or team template.
+      additionalProperties: false
+      required: [field, op]
+      properties:
+        field:
+          type: string
+          description: Ticket attribute name to evaluate.
+          minLength: 1
+        op:
+          type: string
+          description: Comparison operator (`eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `in`, `not_in`, `contains_all`, `contains_any`).
+          enum: [eq, neq, lt, lte, gt, gte, in, not_in, contains_all, contains_any]
+        value:
+          $ref: "#/components/schemas/AttributeValue"
+
+    PoolDefinition:
+      type: object
+      description: Named subset of tickets filtered by attribute conditions and referenced by `TeamTemplate.pool`.
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        filters:
+          type: array
+          items:
+            $ref: "#/components/schemas/FilterCondition"
+
+    RoleQuota:
+      type: object
+      description: Per-team role slot constraint matched against a ticket or member attribute (such as `role=tank`).
+      additionalProperties: false
+      required: [name, field, min, max]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        field:
+          type: string
+          description: Attribute containing the candidate role name or preferred role list.
+          minLength: 1
+        value:
+          type: string
+          description: Required role value; defaults to `name` when omitted.
+        min:
+          type: integer
+          format: int32
+          description: Minimum members filling this role per team.
+          minimum: 0
+        max:
+          type: integer
+          format: int32
+          description: Maximum members filling this role per team.
+          minimum: 1
+
+    TeamTemplate:
+      type: object
+      description: Defines one team or a group of identical teams (`quantity > 1`, e.g. 4 teams of 4 in BedWars or 50 duos in Battle Royale).
+      additionalProperties: false
+      required: [name, min_size, max_size]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        quantity:
+          type: integer
+          format: int32
+          description: Number of team instances expanded from this template (defaults to `1`).
+          minimum: 1
+        min_size:
+          type: integer
+          format: int32
+          description: Minimum entities required on each team instance.
+          minimum: 0
+        max_size:
+          type: integer
+          format: int32
+          description: Maximum entity capacity of each team instance.
+          minimum: 1
+        pool:
+          type: string
+          description: Optional name of a `PoolDefinition` supplying candidate tickets for this team.
+        filters:
+          type: array
+          items:
+            $ref: "#/components/schemas/FilterCondition"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleQuota"
+
+    MatchSizeConfig:
+      type: object
+      description: Overall entity bounds for a formed match across all teams.
+      additionalProperties: false
+      required: [min_entities, max_entities]
+      properties:
+        min_entities:
+          type: integer
+          format: int32
+          description: Minimum total entities required to form a valid match (may be lowered over time by `set_match_size` relaxations).
+          minimum: 1
+        max_entities:
+          type: integer
+          format: int32
+          description: Maximum total entities allowed in a match.
+          minimum: 1
+
+    ScoringConfig:
+      type: object
+      description: Relative weights used to compute a match's `quality_score` (0–100) and rank competing match proposals.
+      additionalProperties: false
+      properties:
+        fill_rate_weight:
+          type: number
+          format: double
+          description: Weight rewarding fuller lobbies relative to `max_entities`.
+        balance_weight:
+          type: number
+          format: double
+          description: Weight rewarding smaller skill/stat gaps between teams.
+        distance_weight:
+          type: number
+          format: double
+          description: Weight rewarding tighter attribute spans across players.
+        latency_weight:
+          type: number
+          format: double
+          description: Weight rewarding lower average player latency in the selected region.
+        relaxation_penalty:
+          type: number
+          format: double
+          description: Score deduction applied per triggered relaxation step.
+
+    Rule:
+      type: object
+      description: |-
+        Declarative matchmaking constraint evaluated during match formation. Supported `type` values:
+        - `distance` — Limits numeric spread (`max_distance`, optional `min_distance`, `mode`, `party_aggregation`) on `field`.
+        - `balance` — Bounds team-to-team metric difference (`metric`: `avg`/`sum`/`max`, `max_delta`, optional `teams`) on `field`.
+        - `comparison` — Compares `field` against `value` (`op`: `eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `in`, `not_in`).
+        - `collection` — Enforces shared set values on a `string_list` `field` (`min_intersection`, optional `resolve_as` to record the chosen value in `Match.resolved_attributes`).
+        - `latency` — Picks a common region satisfying `max_ms`, optional `max_latency_distance_ms`, `max_packet_loss_pct`, and `selection` (`min_avg`, `min_max`, `min_p95`).
+        - `party_parity` — Limits premade group asymmetry across teams (`max_party_size_delta`, `max_parties_delta`).
+        - `compound` — Combines nested `rules` with logical AND (`match_all: true`) or OR (`match_all: false`).
+      additionalProperties: false
+      required: [name, type]
+      properties:
+        name:
+          type: string
+          description: Unique rule name referenced by diagnostics and `Relaxation.rule`.
+          minLength: 1
+        type:
+          type: string
+          enum: [distance, balance, comparison, collection, latency, party_parity, compound]
+        missing_policy:
+          type: string
+          description: Behavior when a ticket omits `field` (`reject` fails the rule; `ignore` skips missing values).
+          enum: [reject, ignore]
+        field:
+          type: string
+          description: Ticket attribute key evaluated by `distance`, `balance`, `comparison`, or `collection` rules.
+        mode:
+          type: string
+          description: "For `distance` rules: `max_span` bounds `max - min` across all tickets; `anchor` bounds distance from the seed ticket."
+          enum: [max_span, anchor]
+        party_aggregation:
+          type: string
+          description: How multi-member party attributes are reduced to a single ticket score (`avg`, `max`, `min`, or `weighted_max`).
+          enum: [avg, max, min, weighted_max]
+        min_distance:
+          type: number
+          format: double
+        max_distance:
+          type: number
+          format: double
+        metric:
+          type: string
+          description: Team aggregation statistic for `balance` rules.
+          enum: [avg, sum, max]
+        max_delta:
+          type: number
+          format: double
+        teams:
+          type: array
+          description: Optional subset of team names included in a `balance` or `party_parity` rule.
+          items:
+            type: string
+        op:
+          type: string
+          description: Operator for `comparison` rules.
+        value:
+          $ref: "#/components/schemas/AttributeValue"
+        match_all:
+          type: boolean
+          description: "For `compound` rules: `true` requires all child `rules` (AND); `false` requires at least one (OR)."
+        min_intersection:
+          type: integer
+          format: int32
+          description: Minimum shared elements required by a `collection` rule.
+        resolve_as:
+          type: string
+          description: Optional key under `Match.resolved_attributes` storing the selected common value from a `collection` rule (for example `map`).
+        max_ms:
+          type: integer
+          format: int32
+          description: Maximum acceptable per-player latency in milliseconds for a `latency` rule.
+        max_latency_distance_ms:
+          type: integer
+          format: int32
+          description: Maximum ping spread across players in the selected region.
+        max_packet_loss_pct:
+          type: number
+          format: double
+          description: Maximum acceptable packet loss percentage (0–100) for a `latency` rule.
+        selection:
+          type: string
+          description: Region ranking strategy when multiple regions satisfy a `latency` rule.
+          enum: [min_avg, min_max, min_p95]
+        max_party_size_delta:
+          type: integer
+          format: int32
+          description: Maximum difference between the largest party size across competing teams.
+        max_parties_delta:
+          type: integer
+          format: int32
+          description: Maximum difference in number of multi-player parties across competing teams.
+        rules:
+          type: array
+          description: Child rules evaluated by a `compound` rule.
+          items:
+            $ref: "#/components/schemas/Rule"
+
+    Relaxation:
+      type: object
+      description: |-
+        Time-based rule expansion applied progressively as tickets wait longer in queue:
+        - `set_value` — Overrides numeric parameter `param` (e.g. `max_distance`, `max_delta`, `max_ms`) on `rule` to `value`.
+        - `disable_rule` — Disables `rule` completely after `wait_seconds`.
+        - `set_match_size` — Lowers `match_size.min_entities` to `value` so partial lobbies can launch.
+        - `set_team_min_size` — Lowers `min_size` for team `team` to `value`.
+      additionalProperties: false
+      required: [wait_seconds, action]
+      properties:
+        wait_seconds:
+          type: integer
+          format: int32
+          description: Queue wait duration (in seconds) before this relaxation activates.
+          minimum: 0
+        age_basis:
+          type: string
+          description: Whether `wait_seconds` is evaluated against the `oldest` ticket or the `average` wait of candidate tickets.
+          enum: [oldest, average]
+        min_ticket_wait_seconds:
+          type: integer
+          format: int32
+          description: Optional minimum wait time required for every ticket in the candidate match before applying this relaxation.
+          minimum: 0
+        action:
+          type: string
+          enum: [set_value, disable_rule, set_match_size, set_team_min_size]
+        rule:
+          type: string
+          description: Target `Rule.name` for `set_value` or `disable_rule`.
+        team:
+          type: string
+          description: Target `TeamTemplate.name` for `set_team_min_size`.
+        param:
+          type: string
+          description: Target numeric rule parameter name for `set_value`.
+        value:
+          type: number
+          format: double
+          description: New numeric threshold applied by `set_value`, `set_match_size`, or `set_team_min_size`.
+
+    RuleSet:
+      type: object
+      description: Declarative specification of teams, pools, match size bounds, rules, progressive wait-time relaxations, and quality scoring.
+      additionalProperties: false
+      required: [teams, match_size]
+      properties:
+        version:
+          type: string
+          enum: ["1.0"]
+        pools:
+          type: array
+          items:
+            $ref: "#/components/schemas/PoolDefinition"
+        teams:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/TeamTemplate"
+        match_size:
+          $ref: "#/components/schemas/MatchSizeConfig"
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rule"
+        relaxations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Relaxation"
+        scoring:
+          $ref: "#/components/schemas/ScoringConfig"
+
+    RuleTemplate:
+      type: object
+      additionalProperties: false
+      required: [id, name, category, description, attribute_schema, partition_keys, ruleset]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+        attribute_schema:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttributeSchemaField"
+        partition_keys:
+          type: array
+          items:
+            type: string
+        backfill_policy:
+          anyOf:
+            - $ref: "#/components/schemas/BackfillPolicy"
+            - type: "null"
+        acceptance_policy:
+          anyOf:
+            - $ref: "#/components/schemas/AcceptancePolicy"
+            - type: "null"
+        ruleset:
+          $ref: "#/components/schemas/RuleSet"
+
+    RuleTemplateList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RuleTemplate"
+
+    MatchProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - project_id
+        - name
+        - version
+        - ruleset
+        - evaluator_mode
+        - evaluator_window_ms
+        - tick_interval_ms
+        - max_batch_tickets
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        version:
+          type: integer
+          format: int32
+        ruleset:
+          $ref: "#/components/schemas/RuleSet"
+        backfill_policy:
+          anyOf:
+            - $ref: "#/components/schemas/BackfillPolicy"
+            - type: "null"
+        acceptance_policy:
+          anyOf:
+            - $ref: "#/components/schemas/AcceptancePolicy"
+            - type: "null"
+        evaluator_mode:
+          $ref: "#/components/schemas/EvaluatorMode"
+        evaluator_window_ms:
+          type: integer
+          format: int32
+        tick_interval_ms:
+          type: integer
+          format: int32
+        max_batch_tickets:
+          type: integer
+          format: int32
+        created_at:
+          type: string
+          format: date-time
+
+    MatchProfileList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MatchProfile"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    CreateMatchProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [name, ruleset]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        ruleset:
+          $ref: "#/components/schemas/RuleSet"
+        backfill_policy:
+          $ref: "#/components/schemas/BackfillPolicy"
+        acceptance_policy:
+          $ref: "#/components/schemas/AcceptancePolicy"
+        evaluator_mode:
+          $ref: "#/components/schemas/EvaluatorMode"
+        evaluator_window_ms:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 5000
+        tick_interval_ms:
+          type: integer
+          format: int32
+          minimum: 50
+          maximum: 60000
+        max_batch_tickets:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 10000
+
+    ValidationIssue:
+      type: object
+      additionalProperties: false
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+    ValidateProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [ruleset]
+      properties:
+        ruleset:
+          $ref: "#/components/schemas/RuleSet"
+        queue_id:
+          type: string
+          format: uuid
+
+    ValidateProfileResponse:
+      type: object
+      additionalProperties: false
+      required: [valid, issues]
+      properties:
+        valid:
+          type: boolean
+        issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValidationIssue"
+
+    SimulationTicket:
+      type: object
+      additionalProperties: false
+      properties:
+        ticket_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        size:
+          type: integer
+          format: int32
+          minimum: 1
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/Member"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        regions:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/RegionQoS"
+        wait_seconds:
+          type: integer
+          format: int32
+          minimum: 0
+
+    SimulationBackfill:
+      type: object
+      additionalProperties: false
+      required: [teams]
+      properties:
+        backfill_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        session_id:
+          type: string
+        teams:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/BackfillTeam"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        region:
+          type: string
+
+    SimulateProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [ruleset, tickets]
+      properties:
+        ruleset:
+          $ref: "#/components/schemas/RuleSet"
+        backfill_priority:
+          $ref: "#/components/schemas/BackfillPriority"
+        now_unix_ms:
+          type: integer
+          format: int64
+        tickets:
+          type: array
+          maxItems: 2000
+          items:
+            $ref: "#/components/schemas/SimulationTicket"
+        backfills:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/SimulationBackfill"
+
+    EngineDiagnostics:
+      type: object
+      additionalProperties: false
+      required:
+        - rule_rejections
+        - relaxations_applied
+        - team_pack_failures
+        - role_assign_failures
+      properties:
+        rule_rejections:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        relaxations_applied:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        team_pack_failures:
+          type: integer
+          format: int64
+        role_assign_failures:
+          type: integer
+          format: int64
+
+    SimulateProfileResponse:
+      type: object
+      additionalProperties: false
+      required: [matches, diagnostics, compute_us]
+      properties:
+        matches:
+          type: array
+          items:
+            $ref: "#/components/schemas/Match"
+        diagnostics:
+          $ref: "#/components/schemas/EngineDiagnostics"
+        compute_us:
+          type: integer
+          format: int64
+
+    EventSink:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - project_id
+        - name
+        - type
+        - queue_ids
+        - endpoint
+        - event_types
+        - enabled
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          type: string
+          enum: [webhook]
+        queue_ids:
+          type: array
+          items:
+            type: string
+        endpoint:
+          type: string
+        event_types:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    EventSinkWithSecret:
+      type: object
+      additionalProperties: false
+      required: [sink, signing_secret]
+      properties:
+        sink:
+          $ref: "#/components/schemas/EventSink"
+        signing_secret:
+          type: string
+          description: Generated HMAC-SHA256 signing secret returned once; store securely to verify `X-Leaflow-Signature`.
+
+    EventSinkList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventSink"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    CreateEventSinkRequest:
+      type: object
+      additionalProperties: false
+      required: [name, endpoint, event_types]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        queue_ids:
+          type: array
+          items:
+            type: string
+        endpoint:
+          type: string
+          maxLength: 1024
+        event_types:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        enabled:
+          type: boolean
+
+    UpdateEventSinkRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        queue_ids:
+          type: array
+          items:
+            type: string
+        endpoint:
+          type: string
+          maxLength: 1024
+        event_types:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        enabled:
+          type: boolean
+
+    TestEventSinkResponse:
+      type: object
+      additionalProperties: false
+      required: [delivered, status_code, latency_ms]
+      properties:
+        delivered:
+          type: boolean
+        status_code:
+          type: integer
+          format: int32
+        latency_ms:
+          type: integer
+          format: int64
+        error:
+          type: string
+
+    RegionQoS:
+      type: object
+      additionalProperties: false
+      required: [latency_ms]
+      properties:
+        latency_ms:
+          type: integer
+          format: int32
+          minimum: 0
+        packet_loss_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+
+    Member:
+      type: object
+      additionalProperties: false
+      required: [entity_id]
+      properties:
+        entity_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        regions:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/RegionQoS"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+
+    TicketState:
+      type: string
+      description: |-
+        Ticket lifecycle state:
+        - `searching` — Waiting in one or more queues for a match.
+        - `pending` — Reserved temporarily while a candidate match is being finalized.
+        - `requires_acceptance` — Matched and awaiting player ready-check confirmation (`:accept`).
+        - `allocating` — Accepted and awaiting external game-server assignment (`:assign`).
+        - `completed` — Successfully placed into a match (with `assignment` when external allocation is enabled).
+        - `cancelled` — Cancelled by the caller before match lock.
+        - `timed_out` — Reached `expires_at` without completing a match.
+        - `failed` — Terminated due to a non-recoverable error or rejection.
+      enum: [searching, pending, requires_acceptance, allocating, completed, cancelled, timed_out, failed]
+
+    TicketLease:
+      type: object
+      description: Active match reservation attached to a ticket while it is locked in a candidate or allocating match.
+      additionalProperties: false
+      required: [match_id, fencing_token, expires_at]
+      properties:
+        match_id:
+          type: string
+        fencing_token:
+          type: integer
+          format: int64
+          description: Monotonically increasing lease token distinguishing successive match attempts for the same ticket.
+        expires_at:
+          type: string
+          format: date-time
+
+    Assignment:
+      type: object
+      description: Game-server connection details attached to a completed match and propagated to all member tickets.
+      additionalProperties: false
+      required: [session_id, connection, assigned_at]
+      properties:
+        session_id:
+          type: string
+          description: Game-server session identifier.
+        connection:
+          type: string
+          description: Connection address or token handed to game clients (for example `203.0.113.10:25565`).
+        metadata:
+          $ref: "#/components/schemas/JsonObject"
+        assigned_at:
+          type: string
+          format: date-time
+
+    Ticket:
+      type: object
+      additionalProperties: false
+      required:
+        - ticket_id
+        - project_id
+        - queue_ids
+        - partition_key
+        - size
+        - state
+        - version
+        - created_at
+        - queued_at
+        - requeue_count
+        - expires_at
+      properties:
+        ticket_id:
+          type: string
+        project_id:
+          type: string
+          format: uuid
+        queue_ids:
+          type: array
+          items:
+            type: string
+        partition_key:
+          type: string
+        size:
+          type: integer
+          format: int32
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/Member"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        regions:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/RegionQoS"
+        payload:
+          $ref: "#/components/schemas/JsonObject"
+        state:
+          $ref: "#/components/schemas/TicketState"
+        version:
+          type: integer
+          format: int64
+        lease:
+          anyOf:
+            - $ref: "#/components/schemas/TicketLease"
+            - type: "null"
+        assignment:
+          anyOf:
+            - $ref: "#/components/schemas/Assignment"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        queued_at:
+          type: string
+          format: date-time
+        requeue_count:
+          type: integer
+          format: int32
+        expires_at:
+          type: string
+          format: date-time
+        matched_queue_id:
+          type: string
+        first_matched_at:
+          type: [string, "null"]
+          format: date-time
+        allocating_at:
+          type: [string, "null"]
+          format: date-time
+        terminal_at:
+          type: [string, "null"]
+          format: date-time
+        terminal_reason:
+          type: string
+
+    CreateTicketRequest:
+      type: object
+      additionalProperties: false
+      required: [queue_ids]
+      properties:
+        ticket_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        queue_ids:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: string
+            format: uuid
+        partition_key:
+          type: string
+          maxLength: 128
+        size:
+          type: integer
+          format: int32
+          minimum: 1
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/Member"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        regions:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/RegionQoS"
+        payload:
+          $ref: "#/components/schemas/JsonObject"
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 43200
+
+    BatchGetTicketsRequest:
+      type: object
+      additionalProperties: false
+      required: [ticket_ids]
+      properties:
+        ticket_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: string
+            pattern: "^[A-Za-z0-9._-]{1,128}$"
+
+    TicketBatchResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Ticket"
+
+    CancelTicketRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 64
+
+    AcceptDecision:
+      type: string
+      enum: [accept, reject]
+
+    AcceptTicketRequest:
+      type: object
+      additionalProperties: false
+      required: [decision]
+      properties:
+        entity_ids:
+          type: array
+          items:
+            type: string
+        decision:
+          $ref: "#/components/schemas/AcceptDecision"
+
+    NumericStats:
+      type: object
+      additionalProperties: false
+      required: [avg, min, max]
+      properties:
+        avg:
+          type: number
+          format: double
+        min:
+          type: number
+          format: double
+        max:
+          type: number
+          format: double
+        sum:
+          type: number
+          format: double
+        count:
+          type: integer
+          format: int32
+
+    MatchType:
+      type: string
+      description: Whether this match created a brand-new game session (`new_match`) or patched open slots in an active backfill (`backfill_patch`).
+      enum: [new_match, backfill_patch]
+
+    MatchState:
+      type: string
+      description: |-
+        Match lifecycle state:
+        - `proposed` — Candidate match produced by evaluation (used in offline simulation).
+        - `locked` — Member tickets atomically claimed.
+        - `requires_acceptance` — Awaiting player ready-check confirmation (`:accept`).
+        - `allocating` — Awaiting external game-server assignment (`:assign` or `:abort`).
+        - `completed` — Finalized and ready for players to join.
+        - `aborted` — Aborted during ready-check or allocation; consenting tickets are re-queued.
+      enum: [proposed, locked, requires_acceptance, allocating, completed, aborted]
+
+    AcceptOutcome:
+      type: string
+      description: Final ready-check result (`none` when acceptance is not enabled).
+      enum: [none, accepted, rejected, timed_out]
+
+    MatchTeam:
+      type: object
+      additionalProperties: false
+      required: [name, capacity, assigned_count, open_slots, ticket_ids]
+      properties:
+        name:
+          type: string
+        capacity:
+          type: integer
+          format: int32
+        assigned_count:
+          type: integer
+          format: int32
+        open_slots:
+          type: integer
+          format: int32
+        ticket_ids:
+          type: array
+          items:
+            type: string
+        role_assignments:
+          type: object
+          additionalProperties:
+            type: string
+        stats:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NumericStats"
+        metadata:
+          $ref: "#/components/schemas/JsonObject"
+
+    Match:
+      type: object
+      additionalProperties: false
+      required:
+        - match_id
+        - project_id
+        - queue_id
+        - partition_key
+        - profile_id
+        - profile_version
+        - type
+        - teams
+        - total_entities
+        - total_open_slots
+        - total_capacity
+        - quality_score
+        - state
+        - created_at
+      properties:
+        match_id:
+          type: string
+        project_id:
+          type: string
+        queue_id:
+          type: string
+        partition_key:
+          type: string
+        profile_id:
+          type: string
+        profile_version:
+          type: integer
+          format: int32
+        type:
+          $ref: "#/components/schemas/MatchType"
+        backfill_id:
+          type: string
+        backfill_version:
+          type: integer
+          format: int64
+        auto_backfill_id:
+          type: string
+        selected_region:
+          type: string
+        failed_region:
+          type: string
+        resolved_attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        teams:
+          type: array
+          items:
+            $ref: "#/components/schemas/MatchTeam"
+        total_entities:
+          type: integer
+          format: int32
+        total_open_slots:
+          type: integer
+          format: int32
+        total_capacity:
+          type: integer
+          format: int32
+        quality_score:
+          type: number
+          format: double
+        state:
+          $ref: "#/components/schemas/MatchState"
+        accept_states:
+          type: object
+          additionalProperties:
+            type: string
+        accept_deadline_at:
+          type: [string, "null"]
+          format: date-time
+        accept_completed_at:
+          type: [string, "null"]
+          format: date-time
+        accept_outcome:
+          $ref: "#/components/schemas/AcceptOutcome"
+        assignment:
+          anyOf:
+            - $ref: "#/components/schemas/Assignment"
+            - type: "null"
+        applied_relaxations:
+          type: array
+          items:
+            type: string
+        team_avg_deltas:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        created_at:
+          type: string
+          format: date-time
+        allocating_at:
+          type: [string, "null"]
+          format: date-time
+        completed_at:
+          type: [string, "null"]
+          format: date-time
+
+    AssignMatchRequest:
+      type: object
+      additionalProperties: false
+      required: [session_id, connection]
+      properties:
+        session_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        connection:
+          type: string
+          minLength: 1
+          maxLength: 512
+        metadata:
+          $ref: "#/components/schemas/JsonObject"
+
+    AbortMatchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 128
+        failed_region:
+          type: string
+          maxLength: 64
+
+    BackfillState:
+      type: string
+      description: |-
+        Backfill session lifecycle state:
+        - `pending_activation` — Created automatically for a partial match and waiting for game-server assignment before opening.
+        - `open` — Actively accepting matching tickets into open slots.
+        - `locked` — Temporarily reserved while a backfill patch is being finalized.
+        - `fulfilled` — All open slots have been filled.
+        - `closed` — Explicitly stopped by the game server (`DELETE /api/v1/backfills/{backfillId}`).
+        - `expired` — Closed automatically after exceeding `expires_at` or `heartbeat_timeout_seconds`.
+      enum: [pending_activation, open, locked, fulfilled, closed, expired]
+
+    BackfillTeam:
+      type: object
+      additionalProperties: false
+      required: [name, capacity, occupied, open_slots]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        capacity:
+          type: integer
+          format: int32
+          minimum: 1
+        occupied:
+          type: integer
+          format: int32
+          minimum: 0
+        open_slots:
+          type: integer
+          format: int32
+          minimum: 0
+        stats:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NumericStats"
+        role_counts:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int32
+
+    Backfill:
+      type: object
+      additionalProperties: false
+      required:
+        - backfill_id
+        - project_id
+        - queue_id
+        - partition_key
+        - session_id
+        - mode
+        - teams
+        - initial_open_slots
+        - filled_entities
+        - state
+        - version
+        - last_heartbeat_at
+        - created_at
+        - expires_at
+      properties:
+        backfill_id:
+          type: string
+        project_id:
+          type: string
+        queue_id:
+          type: string
+        partition_key:
+          type: string
+        session_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/BackfillMode"
+        teams:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackfillTeam"
+        initial_open_slots:
+          type: integer
+          format: int32
+        filled_entities:
+          type: integer
+          format: int32
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        region:
+          type: string
+        metadata:
+          $ref: "#/components/schemas/JsonObject"
+        state:
+          $ref: "#/components/schemas/BackfillState"
+        version:
+          type: integer
+          format: int64
+        heartbeat_timeout_seconds:
+          type: integer
+          format: int32
+        last_heartbeat_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    BackfillList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Backfill"
+
+    CreateBackfillRequest:
+      type: object
+      additionalProperties: false
+      required: [queue_id, session_id, teams]
+      properties:
+        backfill_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        queue_id:
+          type: string
+          format: uuid
+        partition_key:
+          type: string
+          maxLength: 128
+        session_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        teams:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/BackfillTeam"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        region:
+          type: string
+          maxLength: 64
+        metadata:
+          $ref: "#/components/schemas/JsonObject"
+        ttl_seconds:
+          type: integer
+          format: int32
+          minimum: 5
+          maximum: 7200
+        heartbeat_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 5
+          maximum: 600
+
+    UpdateBackfillRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        teams:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/BackfillTeam"
+        attributes:
+          $ref: "#/components/schemas/AttributeMap"
+        metadata:
+          $ref: "#/components/schemas/JsonObject"
+
+    AckEventsRequest:
+      type: object
+      additionalProperties: false
+      required: [consumer_group, event_ids]
+      properties:
+        consumer_group:
+          type: string
+          minLength: 1
+          maxLength: 128
+        event_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+
+    QueueWatermark:
+      type: object
+      additionalProperties: false
+      required:
+        - project_id
+        - queue_id
+        - partition_key
+        - current_tickets
+        - current_entities
+        - oldest_wait_ms
+        - active_backfills
+        - open_backfill_slots
+        - active_matches_accepting
+        - active_matches_allocating
+        - in_transition_entities
+        - sampled_at
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        queue_id:
+          type: string
+          format: uuid
+        partition_key:
+          type: string
+        current_tickets:
+          type: integer
+          format: int64
+        current_entities:
+          type: integer
+          format: int64
+        oldest_wait_ms:
+          type: integer
+          format: int64
+        active_backfills:
+          type: integer
+          format: int64
+        open_backfill_slots:
+          type: integer
+          format: int64
+        active_matches_accepting:
+          type: integer
+          format: int64
+        active_matches_allocating:
+          type: integer
+          format: int64
+        in_transition_entities:
+          type: integer
+          format: int64
+        sampled_at:
+          type: string
+          format: date-time
+
+    RealtimeMetricsResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueueWatermark"
+
+    TimeGranularity:
+      type: string
+      enum: [1m, 5m, 1h, 1d]
+
+    BreakdownDimension:
+      type: string
+      enum: [queue, partition, profile_version, region, party_size]
+
+    DiagnosticCategory:
+      type: string
+      enum: [rule_rejected, relaxation_applied, region_aborted, team_pack_failed, role_assign_failed]
+
+    MetricsSummary:
+      type: object
+      description: Aggregated matchmaking funnel, wait latency, match quality (`avg_quality_score` on 0–100, `avg_fill_rate` on 0–1), acceptance, backfill efficiency, and metered usage (`entity_packages`, `compute_us`).
+      additionalProperties: false
+      required:
+        - tickets_started
+        - completed_tickets
+        - completed_entities
+        - timed_out_tickets
+        - timed_out_entities
+        - cancelled_tickets
+        - cancelled_entities
+        - failed_tickets
+        - failed_entities
+        - requeue_total
+        - match_success_rate
+        - avg_first_match_wait_ms
+        - p50_first_match_wait_ms
+        - p95_first_match_wait_ms
+        - max_first_match_wait_ms
+        - avg_wait_ms
+        - p50_wait_ms
+        - p95_wait_ms
+        - p99_wait_ms
+        - max_wait_ms
+        - avg_alloc_duration_ms
+        - p50_alloc_duration_ms
+        - p95_alloc_duration_ms
+        - avg_cancel_wait_ms
+        - p50_cancel_wait_ms
+        - matches_total
+        - completed_matches
+        - aborted_matches
+        - new_matches
+        - backfill_patches
+        - partial_matches
+        - matched_entities
+        - avg_players_per_match
+        - avg_fill_rate
+        - avg_quality_score
+        - accept_accepted
+        - accept_rejected
+        - accept_timed_out
+        - accept_rate
+        - p50_accept_duration_ms
+        - p95_accept_duration_ms
+        - backfills_total
+        - fulfilled_backfills
+        - expired_backfills
+        - closed_backfills
+        - backfill_fill_rate
+        - avg_backfill_duration_ms
+        - entity_packages
+        - compute_us
+        - ticks_total
+        - error_ticks
+      properties:
+        tickets_started: { type: integer, format: int64 }
+        completed_tickets: { type: integer, format: int64 }
+        completed_entities: { type: integer, format: int64 }
+        timed_out_tickets: { type: integer, format: int64 }
+        timed_out_entities: { type: integer, format: int64 }
+        cancelled_tickets: { type: integer, format: int64 }
+        cancelled_entities: { type: integer, format: int64 }
+        failed_tickets: { type: integer, format: int64 }
+        failed_entities: { type: integer, format: int64 }
+        requeue_total: { type: integer, format: int64 }
+        match_success_rate: { type: number, format: double }
+        avg_first_match_wait_ms: { type: number, format: double }
+        p50_first_match_wait_ms: { type: number, format: double }
+        p95_first_match_wait_ms: { type: number, format: double }
+        max_first_match_wait_ms: { type: integer, format: int64 }
+        avg_wait_ms: { type: number, format: double }
+        p50_wait_ms: { type: number, format: double }
+        p95_wait_ms: { type: number, format: double }
+        p99_wait_ms: { type: number, format: double }
+        max_wait_ms: { type: integer, format: int64 }
+        avg_alloc_duration_ms: { type: number, format: double }
+        p50_alloc_duration_ms: { type: number, format: double }
+        p95_alloc_duration_ms: { type: number, format: double }
+        avg_cancel_wait_ms: { type: number, format: double }
+        p50_cancel_wait_ms: { type: number, format: double }
+        matches_total: { type: integer, format: int64 }
+        completed_matches: { type: integer, format: int64 }
+        aborted_matches: { type: integer, format: int64 }
+        new_matches: { type: integer, format: int64 }
+        backfill_patches: { type: integer, format: int64 }
+        partial_matches: { type: integer, format: int64 }
+        matched_entities: { type: integer, format: int64 }
+        avg_players_per_match: { type: number, format: double }
+        avg_fill_rate: { type: number, format: double }
+        avg_quality_score: { type: number, format: double }
+        accept_accepted: { type: integer, format: int64 }
+        accept_rejected: { type: integer, format: int64 }
+        accept_timed_out: { type: integer, format: int64 }
+        accept_rate: { type: number, format: double }
+        p50_accept_duration_ms: { type: number, format: double }
+        p95_accept_duration_ms: { type: number, format: double }
+        backfills_total: { type: integer, format: int64 }
+        fulfilled_backfills: { type: integer, format: int64 }
+        expired_backfills: { type: integer, format: int64 }
+        closed_backfills: { type: integer, format: int64 }
+        backfill_fill_rate: { type: number, format: double }
+        avg_backfill_duration_ms: { type: number, format: double }
+        entity_packages: { type: integer, format: int64 }
+        compute_us: { type: integer, format: int64 }
+        ticks_total: { type: integer, format: int64 }
+        error_ticks: { type: integer, format: int64 }
+
+    WatermarkBucket:
+      type: object
+      additionalProperties: false
+      required:
+        - avg_tickets
+        - max_tickets
+        - avg_entities
+        - max_entities
+        - max_oldest_wait_ms
+        - avg_active_backfills
+        - max_open_backfill_slots
+        - max_matches_accepting
+        - max_matches_allocating
+        - max_in_transition_entities
+      properties:
+        avg_tickets: { type: number, format: double }
+        max_tickets: { type: integer, format: int64 }
+        avg_entities: { type: number, format: double }
+        max_entities: { type: integer, format: int64 }
+        max_oldest_wait_ms: { type: integer, format: int64 }
+        avg_active_backfills: { type: number, format: double }
+        max_open_backfill_slots: { type: integer, format: int64 }
+        max_matches_accepting: { type: integer, format: int64 }
+        max_matches_allocating: { type: integer, format: int64 }
+        max_in_transition_entities: { type: integer, format: int64 }
+
+    TimeseriesPoint:
+      type: object
+      additionalProperties: false
+      required:
+        - bucket_time
+        - completed_tickets
+        - completed_entities
+        - timed_out_tickets
+        - cancelled_tickets
+        - avg_wait_ms
+        - p50_wait_ms
+        - p95_wait_ms
+        - p99_wait_ms
+        - matches_created
+        - aborted_matches
+        - matched_entities
+        - avg_fill_rate
+        - avg_quality_score
+      properties:
+        bucket_time: { type: string, format: date-time }
+        completed_tickets: { type: integer, format: int64 }
+        completed_entities: { type: integer, format: int64 }
+        timed_out_tickets: { type: integer, format: int64 }
+        cancelled_tickets: { type: integer, format: int64 }
+        avg_wait_ms: { type: number, format: double }
+        p50_wait_ms: { type: number, format: double }
+        p95_wait_ms: { type: number, format: double }
+        p99_wait_ms: { type: number, format: double }
+        matches_created: { type: integer, format: int64 }
+        aborted_matches: { type: integer, format: int64 }
+        matched_entities: { type: integer, format: int64 }
+        avg_fill_rate: { type: number, format: double }
+        avg_quality_score: { type: number, format: double }
+        watermark:
+          anyOf:
+            - $ref: "#/components/schemas/WatermarkBucket"
+            - type: "null"
+
+    MetricsTimeseriesResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeseriesPoint"
+
+    BreakdownItem:
+      type: object
+      additionalProperties: false
+      required:
+        - dimension
+        - completed_tickets
+        - completed_entities
+        - timed_out_tickets
+        - cancelled_tickets
+        - match_success_rate
+        - avg_wait_ms
+        - p50_wait_ms
+        - p95_wait_ms
+        - matches_created
+        - aborted_matches
+        - matched_entities
+        - avg_players_per_match
+        - avg_fill_rate
+        - avg_quality_score
+        - accept_rate
+      properties:
+        dimension: { type: string }
+        completed_tickets: { type: integer, format: int64 }
+        completed_entities: { type: integer, format: int64 }
+        timed_out_tickets: { type: integer, format: int64 }
+        cancelled_tickets: { type: integer, format: int64 }
+        match_success_rate: { type: number, format: double }
+        avg_wait_ms: { type: number, format: double }
+        p50_wait_ms: { type: number, format: double }
+        p95_wait_ms: { type: number, format: double }
+        matches_created: { type: integer, format: int64 }
+        aborted_matches: { type: integer, format: int64 }
+        matched_entities: { type: integer, format: int64 }
+        avg_players_per_match: { type: number, format: double }
+        avg_fill_rate: { type: number, format: double }
+        avg_quality_score: { type: number, format: double }
+        accept_rate: { type: number, format: double }
+
+    MetricsBreakdownResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BreakdownItem"
+
+    DiagnosticItem:
+      type: object
+      additionalProperties: false
+      required: [category, name, occurrences]
+      properties:
+        category:
+          $ref: "#/components/schemas/DiagnosticCategory"
+        name:
+          type: string
+        occurrences:
+          type: integer
+          format: int64
+
+    MetricsDiagnosticsResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiagnosticItem"
+
+    MatchHistoryRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - event_id
+        - queue_id
+        - profile_id
+        - profile_version
+        - partition_key
+        - match_id
+        - type
+        - match_state
+        - selected_region
+        - failed_region
+        - total_capacity
+        - matched_entities
+        - open_slots
+        - quality_score
+        - expansion_steps
+        - roster_avg_deltas
+        - accept_outcome
+        - accept_duration_ms
+        - alloc_duration_ms
+        - wait_ms_avg
+        - wait_ms_max
+        - occurred_at
+      properties:
+        event_id: { type: string }
+        queue_id: { type: string }
+        profile_id: { type: string }
+        profile_version: { type: integer, format: int32 }
+        partition_key: { type: string }
+        match_id: { type: string }
+        type: { type: string }
+        match_state: { type: string }
+        selected_region: { type: string }
+        failed_region: { type: string }
+        total_capacity: { type: integer, format: int32 }
+        matched_entities: { type: integer, format: int32 }
+        open_slots: { type: integer, format: int32 }
+        quality_score: { type: number, format: double }
+        expansion_steps:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int32
+        roster_avg_deltas:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+        accept_outcome: { type: string }
+        accept_duration_ms: { type: integer, format: int64 }
+        alloc_duration_ms: { type: integer, format: int64 }
+        wait_ms_avg: { type: number, format: double }
+        wait_ms_max: { type: integer, format: int64 }
+        occurred_at: { type: string, format: date-time }
+
+    MatchHistoryList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MatchHistoryRecord"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+
+    TicketHistoryRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - event_id
+        - queue_id
+        - matched_queue_id
+        - profile_id
+        - profile_version
+        - partition_key
+        - ticket_id
+        - party_size
+        - party_size_bucket
+        - terminal_state
+        - terminal_reason
+        - first_match_wait_ms
+        - total_wait_ms
+        - alloc_duration_ms
+        - requeue_count
+        - occurred_at
+      properties:
+        event_id: { type: string }
+        queue_id: { type: string }
+        matched_queue_id: { type: string }
+        profile_id: { type: string }
+        profile_version: { type: integer, format: int32 }
+        partition_key: { type: string }
+        ticket_id: { type: string }
+        party_size: { type: integer, format: int32 }
+        party_size_bucket: { type: string }
+        terminal_state: { type: string }
+        terminal_reason: { type: string }
+        first_match_wait_ms: { type: integer, format: int64 }
+        total_wait_ms: { type: integer, format: int64 }
+        alloc_duration_ms: { type: integer, format: int64 }
+        requeue_count: { type: integer, format: int32 }
+        occurred_at: { type: string, format: date-time }
+
+    TicketHistoryList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TicketHistoryRecord"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"

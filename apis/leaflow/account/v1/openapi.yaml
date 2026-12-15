@@ -208,13 +208,13 @@ paths:
                 $ref: "#/components/schemas/AccountDeletionResource"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v1/identity-verification:
+  /api/v1/kyc:
     get:
-      summary: Get identity verification status
+      summary: Get KYC profile and latest verification
       description:
-        The status is `UNVERIFIED` rather than 404 when nothing has been submitted. The legal name and the
-        document number appear in no response.
-      operationId: get-identity-verification
+        Returns the account's current KYC profile (if verified or revoked) and its latest verification
+        attempt. Full document numbers are never returned.
+      operationId: get-kyc
       tags:
         - Account
       responses:
@@ -223,30 +223,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IdentityVerificationResource"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-    post:
-      summary: Submit identity verification
-      description:
-        A submission awaiting review, and an account already verified, are both refused. A rejected
-        submission may be corrected and sent again.
-      operationId: submit-identity-verification
-      tags:
-        - Account
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SubmitIdentityVerificationRequestBody"
-      responses:
-        "202":
-          description: Accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdentityVerificationResource"
+                $ref: "#/components/schemas/AccountKYCResource"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/ssh-keys:
@@ -995,54 +972,179 @@ components:
         locale:
           $ref: "#/components/schemas/Locale"
       additionalProperties: false
-    IdentityVerificationResource:
+    KYCSubjectType:
+      description: Kind of legal subject verified for the account
+      type: string
+      enum:
+        - individual
+        - enterprise
+        - organization
+    KYCDocumentType:
+      description: Type of official identity or registration document
+      type: string
+      enum:
+        - national_id
+        - passport
+        - hk_macau_id
+        - taiwan_id
+        - business_license
+        - company_registration
+        - org_certificate
+        - other
+    KYCRepresentativeRole:
+      description: Role of the natural person representing an enterprise or organization
+      type: string
+      enum:
+        - none
+        - legal_representative
+        - authorized_agent
+    KYCProvider:
+      description: Verification channel identifier (such as `manual` or an external eKYC/KYB provider code). Open string so new providers can be added without breaking clients.
+      type: string
+      minLength: 1
+      maxLength: 64
+    KYCProfileStatus:
+      description: Lifecycle status of the account's authoritative KYC profile
+      type: string
+      enum:
+        - verified
+        - revoked
+    KYCVerificationStatus:
+      description: Lifecycle status of an individual KYC verification attempt
+      type: string
+      enum:
+        - initiated
+        - pending_review
+        - approved
+        - rejected
+        - expired
+        - canceled
+    AccountKYCProfileResource:
       type: object
       properties:
+        document_country:
+          description: ISO 3166-1 alpha-2 issuing country or region code, or empty when unclassified
+          type: string
+        document_number_masked:
+          description: Masked document number safe for display
+          type: string
+        document_type:
+          $ref: "#/components/schemas/KYCDocumentType"
+        latin_name:
+          description: Optional Latin or romanized legal name
+          type: string
+        legal_name:
+          description: Verified legal name of the individual, enterprise, or organization
+          type: string
+        provider:
+          $ref: "#/components/schemas/KYCProvider"
+        representative_name:
+          description: Name of the representative for enterprise or organization subjects; empty for individuals
+          type: string
+        representative_role:
+          $ref: "#/components/schemas/KYCRepresentativeRole"
+        revoke_reason:
+          type: string
+        revoked_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        status:
+          $ref: "#/components/schemas/KYCProfileStatus"
+        subject_type:
+          $ref: "#/components/schemas/KYCSubjectType"
+        verified_at:
+          type: string
+          format: date-time
+      required:
+        - subject_type
+        - status
+        - legal_name
+        - latin_name
+        - document_country
+        - document_type
+        - document_number_masked
+        - provider
+        - representative_role
+        - representative_name
+        - verified_at
+        - revoked_at
+        - revoke_reason
+      additionalProperties: false
+    AccountKYCVerificationResource:
+      type: object
+      properties:
+        created_at:
+          type: string
+          format: date-time
+        decided_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        document_country:
+          description: ISO 3166-1 alpha-2 issuing country or region code, or empty when unclassified
+          type: string
+        document_number_masked:
+          description: Masked document number safe for display
+          type: string
+        document_type:
+          $ref: "#/components/schemas/KYCDocumentType"
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        id:
+          type: string
+          format: uuid
+        latin_name:
+          type: string
+        legal_name:
+          type: string
+        provider:
+          $ref: "#/components/schemas/KYCProvider"
         reject_reason:
           type: string
-        status:
-          description: PERSONAL and ENTERPRISE are two kinds of subject rather than two levels, and are not ordered
+        representative_name:
           type: string
-          enum:
-            - UNVERIFIED
-            - PENDING
-            - PERSONAL
-            - ENTERPRISE
-            - REJECTED
+        representative_role:
+          $ref: "#/components/schemas/KYCRepresentativeRole"
+        status:
+          $ref: "#/components/schemas/KYCVerificationStatus"
+        subject_type:
+          $ref: "#/components/schemas/KYCSubjectType"
         submitted_at:
           type:
             - string
             - "null"
           format: date-time
-        verified_at:
-          type:
-            - string
-            - "null"
-          format: date-time
       required:
+        - id
+        - subject_type
+        - provider
         - status
+        - legal_name
+        - latin_name
+        - document_country
+        - document_type
+        - document_number_masked
+        - representative_role
+        - representative_name
+        - expires_at
         - submitted_at
-        - verified_at
+        - decided_at
         - reject_reason
+        - created_at
       additionalProperties: false
-    SubmitIdentityVerificationRequestBody:
+    AccountKYCResource:
       type: object
       properties:
-        id_number:
-          description:
-            The document number. It is returned by no endpoint, and one number cannot be attached to two
-            accounts
-          type: string
-          minLength: 6
-          maxLength: 64
-        real_name:
-          description: The legal name. It is returned by no endpoint
-          type: string
-          minLength: 1
-          maxLength: 128
-      required:
-        - real_name
-        - id_number
+        latest_verification:
+          $ref: "#/components/schemas/AccountKYCVerificationResource"
+        profile:
+          $ref: "#/components/schemas/AccountKYCProfileResource"
       additionalProperties: false
     SSHKeyResource:
       type: object

@@ -256,17 +256,38 @@ paths:
                 $ref: "#/components/schemas/ProjectAssignment"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+    query:
+      summary: Preview a project assignment
+      description: |-
+        Checks whether your chosen account can pay for this project. Requires billing:finance.manage.
+        When another user pays now, you also need their invitation. A preview reserves no money,
+        consumes no invitation and changes no assignment. Check eligible before submitting the revision.
+      operationId: preview-project-assignment
+      tags: [accounts]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewProjectAssignmentRequest"
+      responses:
+        "200":
+          description: Current eligibility and funding requirements for the chosen account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignmentPreview"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
     put:
       summary: Set project assignment
       description: |-
-        Links the project to a billing account you own; you need the project permission
-        `billing:finance.manage`. A project without one is linked directly. Moving it to another
-        account has the same requirements as unlinking: you own both accounts, the project has no metered resources,
-        no subscriptions that have not ended and no orders in progress, and the current account has no unpaid
-        invoices. Nothing moves with the project; charges already incurred stay with the account linked when they
-        occurred.
-
-        Refused once the project no longer accepts purchases because it is being deleted.
+        Links the project to your account. Requires billing:finance.manage. Repeating the current
+        assignment leaves it unchanged. To take over from another owner or keep running subscriptions,
+        preview the assignment first and submit its revision. Only the invited recipient may take over.
+        The invitation and the account's funds are checked again before the change takes effect.
+        Eligible prepaid subscriptions keep their paid periods. Saved payment methods do not move and
+        automatic renewal is turned off. Past charges and refunds stay with the original accounts.
       operationId: set-project-assignment
       tags:
         - accounts
@@ -289,7 +310,7 @@ paths:
       summary: Unlink project billing account
       description:
         Ends the project's current assignment; the assignment history is kept. You need to own the account
-        and hold the project permission `billing:finance.manage`. Allowed only when the project has no metered
+        and the project must be available for changes. Allowed only when the project has no metered
         resources, no subscriptions that have not ended and no orders in progress, including period-end changes, and the
         billing account has no unpaid invoices; invoices of orders awaiting payment do not count. Orders are not
         modified, so wait for them to complete. Charges already incurred stay with the billing account and are invoiced
@@ -300,6 +321,98 @@ paths:
       responses:
         "204":
           description: Unlinked
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/assignments/{projectId}/invitations:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/ProjectId
+    query:
+      summary: Preview a project billing invitation
+      description: |-
+        The current billing account owner can check the project before selecting a member.
+        Supply preview.recipient_user_id to also check the intended recipient. An empty
+        blockers list covers only the checks requested. No invitation is sent, no account
+        is changed and no funds are reserved. Creating an invitation checks again.
+      operationId: preview-project-assignment-invitation
+      tags: [accounts]
+      requestBody:
+        x-sdk-unwrap-preview: true
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewProjectAssignmentInvitationRequest"
+      responses:
+        "200":
+          description: Current invitation blockers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignmentInvitationPreview"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Invite a project member to take over billing
+      description: |-
+        Both users must be current project members. The current account owner invites another member
+        with billing:finance.manage to choose
+        their own account. Only one invitation can be active. It expires after 24 hours or when the
+        current assignment ends. Paid periods stay in place and refunds go to the original accounts.
+        A change after the preview can still prevent creation. For BILLING_ASSIGNMENT_SWITCH_BLOCKED,
+        error.metadata.blocker identifies the reason. When it is metered_usage, blocker_detail can
+        further identify active_metered_resource, metered_subscription, pending_usage_settlement
+        or pending_statement.
+      operationId: create-project-assignment-invitation
+      tags: [accounts]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectAssignmentInvitationRequest"
+      responses:
+        "201":
+          description: Invited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignmentInvitation"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    get:
+      summary: List active project billing invitations
+      description: Only the current account owner and the invited recipient can see an invitation.
+      operationId: list-project-assignment-invitations
+      tags: [accounts]
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: Visible active invitations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignmentInvitationList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/assignments/{projectId}/invitations/{invitationId}:
+    delete:
+      summary: Revoke or decline a project billing invitation
+      description: Either the current account owner or the invited user can end this invitation.
+      operationId: delete-project-assignment-invitation
+      tags: [accounts]
+      parameters:
+        - $ref: ./openapi.yaml#/components/parameters/ProjectId
+        - name: invitationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Invitation removed
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 components:
@@ -625,15 +738,131 @@ components:
       required:
         - items
         - pagination
-    SetProjectAssignmentRequest:
+    PreviewProjectAssignmentInvitationRequest:
       type: object
+      additionalProperties: false
+      required: [preview]
+      properties:
+        preview:
+          type: object
+          additionalProperties: false
+          properties:
+            recipient_user_id:
+              type: string
+              format: uuid
+    ProjectAssignmentInvitationPreview:
+      type: object
+      required: [blockers]
+      properties:
+        blockers:
+          type: array
+          description: |-
+            Reasons that prevent sending an invitation. Possible values include pending_order,
+            open_checkout, active_metered_resource, metered_subscription, pending_usage_settlement,
+            pending_statement, ineligible_subscription, assignment_changed, source_unavailable,
+            invitation_exists and recipient_permission_denied. Unknown reasons also prevent sending.
+          items:
+            type: string
+    CreateProjectAssignmentInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [recipient_user_id]
+      properties:
+        recipient_user_id:
+          type: string
+          format: uuid
+    ProjectAssignmentInvitation:
+      type: object
+      required: [id, project_id, recipient_user_id, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        recipient_user_id:
+          type: string
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+    ProjectAssignmentInvitationList:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectAssignmentInvitation"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+    PreviewProjectAssignmentRequest:
+      type: object
+      additionalProperties: false
+      required: [billing_account_id]
       properties:
         billing_account_id:
           type: integer
           format: int64
-      required:
-        - billing_account_id
+          minimum: 1
+    SetProjectAssignmentRequest:
+      type: object
       additionalProperties: false
+      required: [billing_account_id]
+      properties:
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+        revision:
+          description: Opaque revision from an eligible preview for this project and account.
+          type: string
+          minLength: 1
+          maxLength: 128
+    ProjectAssignmentPreview:
+      type: object
+      required:
+        [
+          project_id,
+          billing_account_id,
+          currency,
+          eligible,
+          required_funds,
+          available_funds,
+          shortfall,
+          blockers,
+        ]
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        billing_account_id:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        eligible:
+          type: boolean
+        revision:
+          description: Pass this value to set-project-assignment. Present only when eligible.
+          type: string
+        required_funds:
+          description: The larger of the minimum balance and one renewal per continuing prepaid subscription including tax, before optional discounts. No payment is made.
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        available_funds:
+          description: Cash available after outstanding obligations and pending returns.
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        shortfall:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        blockers:
+          description: |-
+            Empty when eligible. Possible reasons include pending_order, open_checkout, metered_usage,
+            ineligible_subscription, assignment_changed, invitation_changed, currency_mismatch,
+            source_unavailable, target_unavailable and insufficient_funds.
+          type: array
+          items:
+            type: string
     AccountIdentity:
       type: object
       properties:

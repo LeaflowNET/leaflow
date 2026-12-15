@@ -1,0 +1,589 @@
+openapi: 3.2.1
+info:
+  title: Leaflow KYC API
+  version: 1.0.0
+  description:
+    Identity and business verification plans, verification orders, and verification attempts. Catalog queries support
+    any configured currency; purchases use the selected billing account's currency.
+servers:
+  - url: https://kyc.leaflow.cloud
+    description: Account verification plans and orders
+security:
+  - AccessToken: []
+paths:
+  /api/v1/plans:
+    get:
+      summary: List verification plans
+      description: Lists active verification plans with their current prices, ordered by display order.
+      operationId: list-plans
+      tags:
+        - Plan
+      security: []
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: currency
+          in: query
+          required: false
+          description: Filters returned prices by currency code. Omit to return all available currencies.
+          schema:
+            $ref: "#/components/schemas/Currency"
+        - name: subject_type
+          in: query
+          required: false
+          description: Filters plans by subject category.
+          schema:
+            $ref: "#/components/schemas/SubjectType"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/plans/{planId}:
+    get:
+      summary: Get a verification plan
+      description: Returns an active verification plan with its current prices.
+      operationId: get-plan
+      tags:
+        - Plan
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+        - name: currency
+          in: query
+          required: false
+          description: Filters returned prices by currency code. Omit to return all available currencies.
+          schema:
+            $ref: "#/components/schemas/Currency"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/orders:
+    get:
+      summary: List verification orders
+      description: Lists the authenticated account's verification orders, newest first.
+      operationId: list-orders
+      tags:
+        - Order
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: status
+          in: query
+          required: false
+          description: Filters orders by lifecycle status.
+          schema:
+            $ref: "#/components/schemas/OrderStatus"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a verification order
+      description:
+        Creates a verification order and a deferred checkout session for the selected plan and billing account.
+        Refuses accounts that are already verified, have a pending verification, or already hold an open order.
+        Returns 422 KYC_PROVIDER_DISABLED when the plan's verification provider is currently unavailable.
+      operationId: create-order
+      tags:
+        - Order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderCreate"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/orders/{orderId}:
+    get:
+      summary: Get a verification order
+      description: Returns a verification order and its recorded verification attempts.
+      operationId: get-order
+      tags:
+        - Order
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/orders/{orderId}:cancel:
+    post:
+      summary: Cancel a verification order
+      description:
+        Cancels an unpaid order or a paid order before any verification attempt has been started.
+        Eligible collected payments are refunded to their original payment sources.
+      operationId: cancel-order
+      tags:
+        - Order
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/orders/{orderId}/attempts:
+    post:
+      summary: Start a verification attempt
+      description:
+        Launches a verification attempt against a paid, ready verification order. Returns a hosted verification URL
+        for interactive flows or submits directly for review when manual review applies.
+        Returns 422 KYC_PROVIDER_DISABLED if the verification provider is currently unavailable (without settling the order).
+      operationId: create-attempt
+      tags:
+        - Attempt
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttemptCreate"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attempt"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/orders/{orderId}/attempts/{attemptId}:refresh:
+    post:
+      summary: Refresh a verification attempt
+      description: Synchronizes the latest verification outcome for an active attempt and returns the updated order state.
+      operationId: refresh-attempt
+      tags:
+        - Attempt
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+        - $ref: "#/components/parameters/AttemptId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    AccessToken:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/AccessToken
+  parameters:
+    PlanId:
+      name: planId
+      in: path
+      required: true
+      description: Verification plan identifier.
+      schema:
+        type: string
+        format: uuid
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      description: Verification order identifier.
+      schema:
+        type: string
+        format: uuid
+    AttemptId:
+      name: attemptId
+      in: path
+      required: true
+      description: Verification attempt identifier.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Currency:
+      type: string
+      pattern: "^[A-Z]{3}$"
+      description: Three-letter ISO 4217 currency code.
+    SubjectType:
+      type: string
+      enum:
+        - individual
+        - enterprise
+        - organization
+    DocumentType:
+      type: string
+      enum:
+        - national_id
+        - passport
+        - hk_macau_id
+        - taiwan_id
+        - business_license
+        - company_registration
+        - org_certificate
+        - other
+    RepresentativeRole:
+      type: string
+      enum:
+        - none
+        - legal_representative
+        - authorized_agent
+    Provider:
+      type: string
+      pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+      description: Open verification channel identifier.
+    ClientType:
+      type: string
+      enum:
+        - web
+        - h5
+        - app
+        - manual
+    OrderStatus:
+      type: string
+      enum:
+        - awaiting_payment
+        - ready
+        - verifying
+        - pending_review
+        - completed
+        - failed
+        - expired
+        - canceled
+    AttemptStatus:
+      type: string
+      enum:
+        - initiated
+        - submitted
+        - approved
+        - pending_review
+        - rejected
+        - failed
+        - expired
+    PlanPrice:
+      type: object
+      properties:
+        price_id:
+          type: string
+          format: uuid
+        currency:
+          $ref: "#/components/schemas/Currency"
+        amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+      required:
+        - price_id
+        - currency
+        - amount
+      additionalProperties: false
+    RewardSummary:
+      type: object
+      description: Optional platform credit reward granted once verification is approved.
+      properties:
+        enabled:
+          type: boolean
+        currency:
+          $ref: "#/components/schemas/Currency"
+        amount:
+          $ref: ../../type/v1/money.yaml#/components/schemas/Money
+        valid_days:
+          type: integer
+          format: int32
+          minimum: 0
+      required:
+        - enabled
+      additionalProperties: false
+    Plan:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        subject_type:
+          $ref: "#/components/schemas/SubjectType"
+        provider:
+          $ref: "#/components/schemas/Provider"
+        provider_available:
+          type: boolean
+          description: Whether this verification provider is currently enabled and available for new orders.
+        max_attempts:
+          type: integer
+          format: int32
+          minimum: 1
+        valid_duration_seconds:
+          type: integer
+          format: int32
+          minimum: 300
+        reward:
+          $ref: "#/components/schemas/RewardSummary"
+        prices:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanPrice"
+      required:
+        - id
+        - code
+        - name
+        - description
+        - subject_type
+        - provider
+        - provider_available
+        - max_attempts
+        - valid_duration_seconds
+        - reward
+        - prices
+      additionalProperties: false
+    PlanList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Plan"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    OrderCreate:
+      type: object
+      properties:
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+        plan_id:
+          type: string
+          format: uuid
+        price_id:
+          type: string
+          format: uuid
+      required:
+        - billing_account_id
+        - plan_id
+        - price_id
+      additionalProperties: false
+    Attempt:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        attempt_number:
+          type: integer
+          format: int32
+          minimum: 1
+        provider:
+          $ref: "#/components/schemas/Provider"
+        client_type:
+          $ref: "#/components/schemas/ClientType"
+        status:
+          $ref: "#/components/schemas/AttemptStatus"
+        verification_url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        failure_code:
+          type: string
+        failure_message:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - order_id
+        - attempt_number
+        - provider
+        - client_type
+        - status
+        - created_at
+      additionalProperties: false
+    Order:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        billing_account_id:
+          type: integer
+          format: int64
+        currency:
+          $ref: "#/components/schemas/Currency"
+        plan_id:
+          type: string
+          format: uuid
+        plan_code:
+          type: string
+        plan_name:
+          type: string
+        subject_type:
+          $ref: "#/components/schemas/SubjectType"
+        provider:
+          $ref: "#/components/schemas/Provider"
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        max_attempts:
+          type: integer
+          format: int32
+        attempts_used:
+          type: integer
+          format: int32
+        checkout_session_id:
+          type: string
+          format: uuid
+        billing_order_id:
+          type: string
+          format: uuid
+        iam_verification_id:
+          type: string
+          format: uuid
+        reward_credit_grant_id:
+          type: string
+          format: uuid
+        failure_code:
+          type: string
+        failure_reason:
+          type: string
+        paid_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        attempts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attempt"
+      required:
+        - id
+        - billing_account_id
+        - currency
+        - plan_id
+        - subject_type
+        - provider
+        - status
+        - max_attempts
+        - attempts_used
+        - checkout_session_id
+        - created_at
+        - updated_at
+      additionalProperties: false
+    OrderList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Order"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    AttemptCreate:
+      type: object
+      properties:
+        client_type:
+          $ref: "#/components/schemas/ClientType"
+        meta_info:
+          type: string
+          maxLength: 8192
+          description: Client environment metadata required by interactive web or mobile verification flows.
+        return_url:
+          type: string
+          maxLength: 1024
+          description: Browser return URL after interactive verification finishes.
+        legal_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Legal name of the individual, enterprise, or organization when required upfront.
+        latin_name:
+          type: string
+          maxLength: 255
+          description: Optional Latin or romanized legal name.
+        document_country:
+          type: string
+          pattern: "^[A-Z]{2}$"
+          description: ISO 3166-1 alpha-2 issuing country or region code.
+        document_type:
+          $ref: "#/components/schemas/DocumentType"
+        document_number:
+          type: string
+          minLength: 4
+          maxLength: 64
+          description: Official document or registration number when required upfront; never stored in plaintext.
+        representative_role:
+          $ref: "#/components/schemas/RepresentativeRole"
+        representative_name:
+          type: string
+          maxLength: 255
+          description: Legal representative or authorized agent name for enterprise or organization subjects.
+        representative_document_number:
+          type: string
+          minLength: 4
+          maxLength: 64
+          description: Representative document number when required for enterprise identity checks; never stored in plaintext.
+        user_authorized:
+          type: boolean
+          description: Explicit user consent for authoritative registry validation when applicable.
+      required:
+        - client_type
+      additionalProperties: false

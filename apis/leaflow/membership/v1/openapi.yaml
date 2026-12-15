@@ -112,6 +112,60 @@ paths:
                 $ref: "#/components/schemas/MembershipPurchase"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/memberships:previewRedemption:
+    post:
+      summary: Preview a membership redemption code
+      description:
+        Resolves a redemption code for the specified billing account and returns the membership tier, period price,
+        and benefits that redeeming it will activate, without modifying any state. Works for both publicly listed
+        and redemption-only tiers. Returns 404 MEMBERSHIP_REDEMPTION_CODE_INVALID when the code does not exist,
+        is disabled, or does not target a membership tier, or 422 MEMBERSHIP_REDEMPTION_CODE_UNAVAILABLE when the
+        code is expired, exhausted, not 100% off, incompatible with the account currency, or its tier is inactive.
+      operationId: preview-membership-redemption
+      tags:
+        - Membership
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MembershipRedemptionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MembershipRedemptionPreview"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/memberships:redeem:
+    post:
+      summary: Redeem a membership code
+      description:
+        Creates a deferred Billing Checkout Session for the tier and price unlocked by a 100%-off redemption
+        code and returns the membership with it. Works for both publicly listed and redemption-only tiers. The
+        customer completes the zero-amount checkout in Billing with the code applied. Returns 404
+        MEMBERSHIP_REDEMPTION_CODE_INVALID, 422 MEMBERSHIP_REDEMPTION_CODE_UNAVAILABLE, 409 MEMBERSHIP_EXISTS,
+        403 MEMBERSHIP_ACCOUNT_DELETING, or 403 MEMBERSHIP_ACCOUNT_UNUSABLE.
+      operationId: redeem-membership
+      tags:
+        - Membership
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MembershipRedemptionRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MembershipPurchase"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/memberships/{membershipId}:
     get:
       summary: Get a membership
@@ -793,6 +847,42 @@ components:
         - billing_account_id
         - plan_id
         - price_id
+      additionalProperties: false
+    MembershipRedemptionRequest:
+      description: Request to preview or redeem a membership code for a billing account.
+      type: object
+      properties:
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+        code:
+          description: Redemption code issued for a membership tier. Case and hyphen insensitive.
+          type: string
+          minLength: 1
+          maxLength: 64
+      required:
+        - billing_account_id
+        - code
+      additionalProperties: false
+    MembershipRedemptionPreview:
+      description: Preview of the membership tier and entitlements unlocked by a redemption code.
+      type: object
+      properties:
+        code:
+          description: Canonical redemption code.
+          type: string
+        plan:
+          $ref: "#/components/schemas/Plan"
+        price:
+          $ref: "#/components/schemas/PlanPrice"
+        currency:
+          $ref: "#/components/schemas/Currency"
+      required:
+        - code
+        - plan
+        - price
+        - currency
       additionalProperties: false
     UpgradeOption:
       description: A tier the membership can be upgraded to.
