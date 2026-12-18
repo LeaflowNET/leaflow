@@ -293,11 +293,11 @@ paths:
     post:
       summary: Associate an elastic IP with a target
       description: |-
-        Points the elastic IP at a target: an instance, which means the primary private IPv4 address of its primary network interface, or a network interface address (`network_interface_address_id`) given directly. Exactly one of `instance_id` and `network_interface_address_id`. A network interface address must be an assigned, unreleased IPv4 address on a network interface in this project and region; IPv6 addresses are rejected.
+        Points the elastic IP at a target: an instance (the primary private IPv4 address of its primary network interface), a network interface address (`network_interface_address_id`) given directly, or a load balancer (`load_balancer_id`). Exactly one of `instance_id`, `network_interface_address_id`, and `load_balancer_id`. A network interface address must be an assigned, unreleased IPv4 address on a network interface in this project and region; IPv6 addresses are rejected. A load balancer must be available in this project and region without another elastic IP already associated.
 
         The target becomes what the elastic IP points at. Repeating the request for the target it already points at changes nothing; an elastic IP associated with another target is refused with `ELASTIC_IP_ALREADY_ASSOCIATED` (409), and is moved by disassociating it first, so that the moment traffic stops reaching the old target is one the caller chose. The elastic IP is `associating` until the association is confirmed, and with an instance as the target that instance is `associating_elastic_ip` as well, so the instance must not have another operation in progress. An instance still being created after its order was accepted can be the target: the association is accepted and made once the instance is created, and fails with `COMPUTE_RESOURCE_CREATION_FAILED` if the instance's creation fails. An instance whose purchase still awaits checkout or payment is refused with `COMPUTE_PURCHASE_PENDING`.
 
-        The elastic IP must be in the same region as the target. With an instance as the target, the elastic IP's `bandwidth_mbps` must not exceed the `max_bandwidth_mbps` of that instance's type; a higher limit is refused with `INSTANCE_BANDWIDTH_CEILING`. An elastic IP whose line cannot be used together with the internet lines already in use in the target's virtual private cloud is refused with 409 `INTERNET_LINE_MISMATCH`.
+        The elastic IP must be in the same region as the target. With an instance as the target, the elastic IP's `bandwidth_mbps` must not exceed the `max_bandwidth_mbps` of that instance's type; a higher limit is refused with `INSTANCE_BANDWIDTH_CEILING`. An elastic IP whose line cannot be used together with the internet lines already in use in the target's virtual private cloud is refused with 409 `INTERNET_LINE_MISMATCH`. An elastic IP that has active port forwardings is refused with 409 `ELASTIC_IP_HAS_PORT_FORWARDINGS`, and a private IPv4 address referenced by active port forwardings is refused with 409 `ELASTIC_IP_PRIVATE_ADDRESS_HAS_PORT_FORWARDINGS`.
       operationId: associate-elastic-ip
       tags:
         - elastic-ips
@@ -529,6 +529,18 @@ components:
           anyOf:
             - $ref: ./attack-incidents.yaml#/components/schemas/ActiveAttackSummary
             - type: "null"
+        port_forwarding_count:
+          description: Number of active port forwarding rules configured on this elastic IP.
+          type: integer
+          format: int64
+          minimum: 0
+        port_forwarding_virtual_private_cloud_id:
+          description:
+            Virtual private cloud locked by active port forwarding rules on this elastic IP; null when no
+            port forwarding rule is active.
+          anyOf:
+            - $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+            - type: "null"
       required:
         - internet_charge_type
         - id
@@ -654,10 +666,11 @@ components:
         - internet_charge_type
       additionalProperties: false
     AssociateElasticIpRequestBody:
-      description: The target an elastic IP points at. Exactly one of the two forms.
+      description: The target an elastic IP points at. Exactly one of the three forms.
       oneOf:
         - $ref: "#/components/schemas/InstanceAssociationTarget"
         - $ref: "#/components/schemas/NetworkInterfaceAddressAssociationTarget"
+        - $ref: "#/components/schemas/LoadBalancerAssociationTarget"
     InstanceAssociationTarget:
       description:
         An instance; the elastic IP points at the primary private IPv4 address of its primary network
@@ -682,6 +695,15 @@ components:
           $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
       required:
         - network_interface_address_id
+      additionalProperties: false
+    LoadBalancerAssociationTarget:
+      description: A load balancer; the elastic IP points at its virtual IP address.
+      type: object
+      properties:
+        load_balancer_id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      required:
+        - load_balancer_id
       additionalProperties: false
     CreateElasticIpResponseBody:
       description: |-
@@ -745,7 +767,14 @@ components:
         elastic_ip_id:
           $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
         network_interface_address_id:
-          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+          anyOf:
+            - $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+            - type: "null"
+        load_balancer_id:
+          description: Load balancer holding this elastic IP; null when associated with a network interface address.
+          anyOf:
+            - $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+            - type: "null"
         public_address:
           $ref: "#/components/schemas/Ipv4HostAddress"
         private_address:

@@ -36,7 +36,7 @@ info:
     Emitted event types:
     - Tickets: `ticket.searching`, `ticket.requeued`, `ticket.timed_out`, `ticket.cancelled`, `ticket.failed`
     - Matches: `match.potential_created`, `match.accept_updated`, `match.accept_completed`, `match.allocating`, `match.completed`, `match.aborted`
-    - Backfills: `backfill.applied`, `backfill.fulfilled`, `backfill.expired`
+    - Backfills: `backfill.applied`, `backfill.reopened`, `backfill.fulfilled`, `backfill.expired`
     - Queue pressure: `queue.threshold_crossed`
 
     ## Outbound Webhooks
@@ -53,7 +53,7 @@ info:
     - Queues & Profiles: `MATCHMAKING_QUEUE_NOT_FOUND` (404), `MATCHMAKING_QUEUE_ALREADY_EXISTS` (409), `MATCHMAKING_QUEUE_NOT_ACCEPTING` (409), `MATCHMAKING_QUEUE_NOT_EMPTY` (409), `MATCHMAKING_QUEUE_QUOTA_EXCEEDED` (409), `MATCHMAKING_PROFILE_NOT_FOUND` (404), `MATCHMAKING_PROFILE_INVALID` (400).
     - Tickets: `MATCHMAKING_TICKET_NOT_FOUND` (404), `MATCHMAKING_TICKET_NOT_CANCELLABLE` (409), `MATCHMAKING_ENTITY_ALREADY_QUEUED` (409, includes `metadata.existing_ticket_id`), `MATCHMAKING_ACTIVE_TICKET_QUOTA_EXCEEDED` (409).
     - Matches & Acceptance: `MATCHMAKING_MATCH_NOT_FOUND` (404), `MATCHMAKING_MATCH_INVALID_STATE` (409), `MATCHMAKING_MATCH_CLAIM_CONFLICT` (409), `MATCHMAKING_ACCEPTANCE_INVALID` (400).
-    - Backfills & Event Sinks: `MATCHMAKING_BACKFILL_NOT_FOUND` (404), `MATCHMAKING_BACKFILL_VERSION_CONFLICT` (409), `MATCHMAKING_EVENT_SINK_NOT_FOUND` (404), `MATCHMAKING_EVENT_SINK_ALREADY_EXISTS` (409).
+    - Backfills & Event Sinks: `MATCHMAKING_BACKFILL_NOT_FOUND` (404), `MATCHMAKING_BACKFILL_INVALID` (400), `MATCHMAKING_BACKFILL_VERSION_CONFLICT` (409), `MATCHMAKING_BACKFILL_INVALID_STATE` (409), `MATCHMAKING_EVENT_SINK_NOT_FOUND` (404), `MATCHMAKING_EVENT_SINK_ALREADY_EXISTS` (409).
     - Analytics: `MATCHMAKING_ANALYTICS_QUERY_INVALID` (400), `MATCHMAKING_ANALYTICS_UNAVAILABLE` (503).
 servers:
   - url: https://matchmaking.leaflow.cloud
@@ -660,8 +660,8 @@ paths:
     get:
       operationId: list-backfills
       tags: [Backfills]
-      summary: List open backfills
-      description: Lists currently open backfill requests for a queue, optionally filtered by partition key, game session ID, or mode.
+      summary: List active backfills
+      description: Lists currently open backfill requests for a queue (and optionally backfills in standby), filtered by partition key, game session ID, or mode.
       parameters:
         - name: queue_id
           in: query
@@ -689,6 +689,13 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/BackfillMode"
+        - name: include_standby
+          in: query
+          required: false
+          description: When true, also include backfills currently in standby (0 open slots, on_full=standby) for session recovery.
+          schema:
+            type: boolean
+            default: false
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
       responses:
         "200":
@@ -775,7 +782,37 @@ paths:
       operationId: heartbeat-backfill
       tags: [Backfills]
       summary: Heartbeat a backfill request
-      description: Refreshes the liveness timestamp of an open backfill request.
+      description: Refreshes the liveness timestamp of an active backfill request and optionally slides its expiration deadline forward.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HeartbeatBackfillRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Backfill"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/backfills/{backfillId}:adjust:
+    parameters:
+      - $ref: "#/components/parameters/BackfillId"
+    post:
+      operationId: adjust-backfill
+      tags: [Backfills]
+      summary: Incrementally adjust backfill open slots
+      description: Applies signed per-team open-slot deltas (such as +1 when a player leaves a live match) without requiring full snapshot replacement or optimistic version retries. Transitions `on_full=standby` backfills seamlessly between `standby` and `open`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdjustBackfillRequest"
       responses:
         "200":
           description: OK
@@ -1577,6 +1614,14 @@ components:
         - `automatic` — Partial matches with at least `min_open_slots` automatically open a backfill session once assigned.
       enum: [manual, automatic]
 
+    BackfillOnFull:
+      type: string
+      description: |-
+        Behavior when all open slots reach 0:
+        - `fulfill` — Enters terminal `fulfilled` state once all open slots are filled (default).
+        - `standby` — Enters non-terminal `standby` state so drop-in/drop-out game sessions stay alive via heartbeats and reopen via `PATCH` or `:adjust` whenever players leave.
+      enum: [fulfill, standby]
+
     BackfillPriority:
       type: string
       description: Priority of filling existing backfill sessions relative to forming brand-new matches (`high`, `normal`, or `low`).
@@ -1590,17 +1635,25 @@ components:
       properties:
         mode:
           $ref: "#/components/schemas/BackfillMode"
+        on_full:
+          $ref: "#/components/schemas/BackfillOnFull"
         auto_ttl_seconds:
           type: integer
           format: int32
           description: Lifetime in seconds for automatically created backfill sessions.
           minimum: 5
-          maximum: 3600
+          maximum: 7200
+        auto_heartbeat_timeout_seconds:
+          type: integer
+          format: int32
+          description: Optional heartbeat liveness timeout in seconds inherited by automatically created backfill sessions.
+          minimum: 5
+          maximum: 600
         min_open_slots:
           type: integer
           format: int32
-          description: Minimum open slots required in a partial match to trigger automatic backfill.
-          minimum: 1
+          description: Minimum open slots required in a new match to trigger automatic backfill (defaults to 1 when on_full is fulfill, 0 when standby).
+          minimum: 0
         priority:
           $ref: "#/components/schemas/BackfillPriority"
 
@@ -2128,6 +2181,13 @@ components:
           type: integer
           format: int32
           minimum: 0
+        exclude_session_ids:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
 
     SimulationBackfill:
       type: object
@@ -2148,6 +2208,10 @@ components:
           $ref: "#/components/schemas/AttributeMap"
         region:
           type: string
+        wait_seconds:
+          type: integer
+          format: int32
+          minimum: 0
 
     SimulateProfileRequest:
       type: object
@@ -2387,7 +2451,17 @@ components:
         - `cancelled` — Cancelled by the caller before match lock.
         - `timed_out` — Reached `expires_at` without completing a match.
         - `failed` — Terminated due to a non-recoverable error or rejection.
-      enum: [searching, pending, requires_acceptance, allocating, completed, cancelled, timed_out, failed]
+      enum:
+        [
+          searching,
+          pending,
+          requires_acceptance,
+          allocating,
+          completed,
+          cancelled,
+          timed_out,
+          failed,
+        ]
 
     TicketLease:
       type: object
@@ -2463,6 +2537,11 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/RegionQoS"
+        exclude_session_ids:
+          type: array
+          description: Game session IDs excluded from backfill matching for this ticket.
+          items:
+            type: string
         payload:
           $ref: "#/components/schemas/JsonObject"
         state:
@@ -2536,6 +2615,14 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/RegionQoS"
+        exclude_session_ids:
+          type: array
+          description: Optional list of game session IDs that this ticket must not be backfilled into (for example, a room the player just left).
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         payload:
           $ref: "#/components/schemas/JsonObject"
         timeout_seconds:
@@ -2707,6 +2794,9 @@ components:
           format: int64
         auto_backfill_id:
           type: string
+        session_id:
+          type: string
+          description: Target game session ID for backfill patches or assigned matches.
         selected_region:
           type: string
         failed_region:
@@ -2792,18 +2882,23 @@ components:
         failed_region:
           type: string
           maxLength: 64
+        failed_session_id:
+          type: string
+          maxLength: 128
+          description: Optional game session ID to add to requeued tickets' exclude_session_ids so they are not immediately matched back into the same session.
 
     BackfillState:
       type: string
       description: |-
         Backfill session lifecycle state:
-        - `pending_activation` — Created automatically for a partial match and waiting for game-server assignment before opening.
+        - `pending_activation` — Created automatically for a match and waiting for game-server assignment before opening.
         - `open` — Actively accepting matching tickets into open slots.
         - `locked` — Temporarily reserved while a backfill patch is being finalized.
-        - `fulfilled` — All open slots have been filled.
+        - `standby` — Non-terminal full state when `on_full` is `standby`; keeps liveness via heartbeats and reopens via `PATCH` or `:adjust` when slots open.
+        - `fulfilled` — Terminal state when `on_full` is `fulfill` after all open slots have been filled.
         - `closed` — Explicitly stopped by the game server (`DELETE /api/v1/backfills/{backfillId}`).
         - `expired` — Closed automatically after exceeding `expires_at` or `heartbeat_timeout_seconds`.
-      enum: [pending_activation, open, locked, fulfilled, closed, expired]
+      enum: [pending_activation, open, locked, standby, fulfilled, closed, expired]
 
     BackfillTeam:
       type: object
@@ -2866,6 +2961,8 @@ components:
           type: string
         mode:
           $ref: "#/components/schemas/BackfillMode"
+        on_full:
+          $ref: "#/components/schemas/BackfillOnFull"
         teams:
           type: array
           items:
@@ -2887,11 +2984,19 @@ components:
         version:
           type: integer
           format: int64
+        last_applied_match_id:
+          type: string
         heartbeat_timeout_seconds:
           type: integer
           format: int32
         last_heartbeat_at:
           type: string
+          format: date-time
+        opened_at:
+          type: [string, "null"]
+          format: date-time
+        last_filled_at:
+          type: [string, "null"]
           format: date-time
         created_at:
           type: string
@@ -2928,6 +3033,8 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+        on_full:
+          $ref: "#/components/schemas/BackfillOnFull"
         teams:
           type: array
           minItems: 1
@@ -2968,6 +3075,45 @@ components:
           $ref: "#/components/schemas/AttributeMap"
         metadata:
           $ref: "#/components/schemas/JsonObject"
+
+    HeartbeatBackfillRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        extend_ttl_seconds:
+          type: integer
+          format: int32
+          description: Optional sliding TTL window in seconds; when set, monotonically extends `expires_at` to at least `now + extend_ttl_seconds`.
+          minimum: 5
+          maximum: 7200
+
+    BackfillTeamDelta:
+      type: object
+      additionalProperties: false
+      required: [name, open_slots_delta]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        open_slots_delta:
+          type: integer
+          format: int32
+          description: Signed delta applied to `open_slots` (for example, +1 when a player leaves or -1 on out-of-band join); `occupied` adjusts inversely within `[0, capacity]`.
+
+    AdjustBackfillRequest:
+      type: object
+      additionalProperties: false
+      required: [teams]
+      properties:
+        request_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+          description: Optional idempotency token preventing duplicate application on retries.
+        teams:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/BackfillTeamDelta"
 
     AckEventsRequest:
       type: object
@@ -3058,7 +3204,8 @@ components:
 
     DiagnosticCategory:
       type: string
-      enum: [rule_rejected, relaxation_applied, region_aborted, team_pack_failed, role_assign_failed]
+      enum:
+        [rule_rejected, relaxation_applied, region_aborted, team_pack_failed, role_assign_failed]
 
     MetricsSummary:
       type: object

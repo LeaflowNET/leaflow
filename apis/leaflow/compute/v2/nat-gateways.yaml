@@ -1,0 +1,541 @@
+paths:
+  /api/v2/nat-gateways:
+    get:
+      summary: List NAT gateways
+      description: Lists NAT gateways in this project. Filter by region or virtual private cloud when needed.
+      operationId: list-nat-gateways
+      tags:
+        - nat-gateways
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only NAT gateways in this region.
+          explode: false
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/RegionId
+        - name: virtual_private_cloud_id
+          in: query
+          required: false
+          description: Only the NAT gateway attached to this virtual private cloud.
+          explode: false
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        - $ref: ./openapi.yaml#/components/parameters/SubscriptionIds
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NatGatewayListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a NAT gateway
+      description: |-
+        Enables outbound IPv4 internet access (SNAT) for private instances inside a virtual private cloud using a dedicated public IPv4 address allocated from `line_id`. A virtual private cloud has at most one active NAT gateway; creating a second is refused with 409 `NAT_GATEWAY_ALREADY_EXISTS`.
+
+        Creates a Billing Checkout Session with two items: the address item (always pay-as-you-go) and the network item (`bandwidth` or `traffic`), billed under the price chosen in `billing`. A line whose pool is exhausted is refused with 409 `INTERNET_LINE_EXHAUSTED`, and a line incompatible with internet resources already active in the virtual private cloud is refused with 409 `INTERNET_LINE_MISMATCH`.
+
+        Returns the NAT gateway as `pending` until checkout completes and provisioning finishes.
+      operationId: create-nat-gateway
+      tags:
+        - nat-gateways
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNatGatewayRequestBody"
+      responses:
+        "202":
+          description: The NAT gateway creation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateNatGatewayResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/nat-gateways/{natGatewayId}:
+    get:
+      summary: Retrieve a NAT gateway
+      operationId: get-nat-gateway
+      tags:
+        - nat-gateways
+      parameters:
+        - name: natGatewayId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NatGateway"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a NAT gateway
+      description: Changes descriptive fields (`name` and `description`) only. Refused while managed by another platform service (`NAT_GATEWAY_LEASED`).
+      operationId: update-nat-gateway
+      tags:
+        - nat-gateways
+      parameters:
+        - name: natGatewayId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNatGatewayRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NatGateway"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a NAT gateway
+      description: |-
+        Disables outbound SNAT on the virtual private cloud and releases the public IPv4 address held by this NAT gateway. Existing elastic IP associations and IPv6 connectivity on the virtual private cloud are preserved.
+
+        Refused while managed by another platform service (`NAT_GATEWAY_LEASED`) or while a purchase awaits checkout or payment (`COMPUTE_PURCHASE_PENDING`). When subscription items in `release_set` pay for the NAT gateway, deleting it immediately starts a Billing cancellation and returns `cancellation_id`.
+      operationId: delete-nat-gateway
+      tags:
+        - nat-gateways
+      parameters:
+        - name: natGatewayId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+      responses:
+        "202":
+          description: The deletion was accepted. The NAT gateway is `deleting` until release completes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteNatGatewayResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/nat-gateways/{natGatewayId}:changeBandwidth:
+    parameters:
+      - name: natGatewayId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+    post:
+      summary: Change the bandwidth of a NAT gateway
+      description: |-
+        Changes the outbound bandwidth ceiling of this NAT gateway, in Mbps. Refused while managed by another platform service (`NAT_GATEWAY_LEASED`) or while another operation runs (`COMPUTE_RESOURCE_BUSY`).
+
+        Applies immediately without checkout for pay-as-you-go gateways (`checkout_session_id` and `order_id` are null); prepaid gateways open a Billing Checkout Session for the remainder of the billing period and apply once the order is accepted.
+      operationId: change-nat-gateway-bandwidth
+      tags:
+        - nat-gateways
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeNatGatewayBandwidthRequestBody"
+      responses:
+        "202":
+          description: The bandwidth change was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NatGatewayChangeResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/nat-gateways/{natGatewayId}:changeChargeType:
+    parameters:
+      - name: natGatewayId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+    post:
+      summary: Change what a NAT gateway is charged for
+      description: |-
+        Moves a pay-as-you-go NAT gateway between charging for its bandwidth ceiling (`bandwidth`) and charging for the outbound traffic it sends (`traffic`), without checkout.
+
+        Refused for prepaid gateways (`NAT_GATEWAY_CHARGE_TYPE_PREPAID`), managed leases (`NAT_GATEWAY_LEASED`), or lines where traffic billing is not on sale (`INTERNET_LINE_TRAFFIC_UNAVAILABLE`).
+      operationId: change-nat-gateway-charge-type
+      tags:
+        - nat-gateways
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeNatGatewayChargeTypeRequestBody"
+      responses:
+        "202":
+          description: The charge type change was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NatGateway"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/nat-gateways/{natGatewayId}/traffic-usage:
+    get:
+      summary: List the traffic a NAT gateway sent
+      description: |-
+        The bytes and packets the NAT gateway's public IPv4 address sent to the internet while held, summed by hour or by day in UTC over `[start_time, end_time)`. Only intervals with traffic are listed. Inbound traffic is not measured.
+
+        A span longer than 31 days by hour, or 366 days by day, is refused with `TRAFFIC_USAGE_QUERY_INVALID`.
+      operationId: list-nat-gateway-traffic-usage
+      tags:
+        - nat-gateways
+      parameters:
+        - name: natGatewayId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+        - name: interval
+          in: query
+          schema:
+            type: string
+            enum:
+              - hour
+              - day
+            default: hour
+        - name: start_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: ./elastic-ips.yaml#/components/schemas/TrafficUsageListResponseBody
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    NatGateway:
+      description: Outbound IPv4 NAT gateway attached to a virtual private cloud with a dedicated public IPv4 address.
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/NatGatewayId
+        region_id:
+          $ref: ./identifiers.yaml#/components/schemas/RegionId
+        virtual_private_cloud_id:
+          $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        line_id:
+          $ref: ./identifiers.yaml#/components/schemas/InternetLineId
+        name:
+          type: string
+        description:
+          type: string
+        address:
+          description: Public IPv4 egress address; null until allocation completes.
+          anyOf:
+            - $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+            - type: "null"
+        allocated_at:
+          description: When the public IPv4 address was allocated; null until then.
+          type:
+            - string
+            - "null"
+          format: date-time
+        released_at:
+          description: When the public IPv4 address was released; null while held.
+          type:
+            - string
+            - "null"
+          format: date-time
+        bandwidth_mbps:
+          description: Outbound bandwidth ceiling in Mbit/s; 0 means unlimited.
+          type: integer
+          format: int64
+          minimum: 0
+        internet_charge_type:
+          $ref: ./internet-lines.yaml#/components/schemas/InternetChargeType
+        status:
+          description: "`pending` until enabled, then `available`. `failed` means creation did not succeed; `failure_reason` states why. Operation states (`updating_bandwidth`, `updating_internet_charge_type`, `suspending`, `resuming`, `deleting`) are shown while an operation runs."
+          type: string
+          enum:
+            - pending
+            - available
+            - deleted
+            - failed
+            - error
+            - updating_bandwidth
+            - updating_internet_charge_type
+            - suspending
+            - resuming
+            - deleting
+        checkout_session_id:
+          description: Billing Checkout Session that bought this gateway; null when not bought through one.
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        address_order_item_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        subscription_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        address_subscription_item_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        internet_order_item_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        internet_subscription_item_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        release_set:
+          description: Subscription items canceled in Billing when deleting this NAT gateway; empty when unbilled.
+          type: array
+          items:
+            $ref: ./release-sets.yaml#/components/schemas/ReleaseSetItem
+        access_state:
+          type:
+            - string
+            - "null"
+          enum:
+            - pending
+            - enabled
+            - suspended
+            - reclaimed
+            -
+        failure_reason:
+          type:
+            - string
+            - "null"
+          enum:
+            - order_declined
+            - order_canceled
+            - order_expired
+            - checkout_expired
+            - provisioning_failed
+            -
+        lease:
+          description: Platform service currently managing this NAT gateway; null when user-managed.
+          anyOf:
+            - $ref: ./leases.yaml#/components/schemas/ResourceLease
+            - type: "null"
+        latest_operation:
+          description: Most recent operation started on this NAT gateway; null when none has been recorded.
+          anyOf:
+            - $ref: ./latest-operations.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - virtual_private_cloud_id
+        - line_id
+        - name
+        - description
+        - address
+        - allocated_at
+        - released_at
+        - bandwidth_mbps
+        - internet_charge_type
+        - status
+        - checkout_session_id
+        - order_id
+        - address_order_item_id
+        - subscription_id
+        - address_subscription_item_id
+        - internet_order_item_id
+        - internet_subscription_item_id
+        - release_set
+        - access_state
+        - failure_reason
+        - lease
+        - latest_operation
+        - created_at
+        - updated_at
+      additionalProperties: false
+    NatGatewayListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NatGateway"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateNatGatewayRequestBody:
+      type: object
+      properties:
+        virtual_private_cloud_id:
+          $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+        line_id:
+          $ref: ./identifiers.yaml#/components/schemas/InternetLineId
+        bandwidth_mbps:
+          description: Outbound bandwidth ceiling in Mbit/s within the line's `min_bandwidth_mbps` and `max_bandwidth_mbps`.
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 1000
+        internet_charge_type:
+          $ref: ./internet-lines.yaml#/components/schemas/InternetChargeType
+          default: bandwidth
+        address:
+          description: Optional specific IPv4 address from the line's pool; selected automatically when omitted.
+          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+        billing:
+          description: The selected Billing price for the network component. Billing validates the price, currency, availability, cancellation terms, and subscription period.
+          $ref: ./billing-terms.yaml#/components/schemas/BillingChoice
+      required:
+        - virtual_private_cloud_id
+        - line_id
+        - bandwidth_mbps
+        - billing
+      additionalProperties: false
+    CreateNatGatewayResponseBody:
+      type: object
+      properties:
+        nat_gateway:
+          $ref: "#/components/schemas/NatGateway"
+        checkout_session_id:
+          description: The Billing Checkout Session of this purchase. With deferred checkout, the customer completes it in Billing.
+          type: string
+          format: uuid
+        order_id:
+          description: Order created when checkout completes, at once for automatic checkout; null until then.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - nat_gateway
+        - checkout_session_id
+        - order_id
+      additionalProperties: false
+    UpdateNatGatewayRequestBody:
+      description: Descriptive fields of a NAT gateway; at least one must be provided.
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+      minProperties: 1
+      additionalProperties: false
+    ChangeNatGatewayBandwidthRequestBody:
+      type: object
+      properties:
+        bandwidth_mbps:
+          description: New outbound bandwidth ceiling in Mbit/s.
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 1000
+      required:
+        - bandwidth_mbps
+      additionalProperties: false
+    NatGatewayChangeResponseBody:
+      type: object
+      properties:
+        nat_gateway:
+          $ref: "#/components/schemas/NatGateway"
+        checkout_session_id:
+          description: Billing Checkout Session for prepaid bandwidth changes; null for pay-as-you-go gateways, which change without checkout.
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          description: Order created when checkout completes; null until then or without checkout.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - nat_gateway
+        - checkout_session_id
+        - order_id
+      additionalProperties: false
+    ChangeNatGatewayChargeTypeRequestBody:
+      type: object
+      properties:
+        internet_charge_type:
+          $ref: ./internet-lines.yaml#/components/schemas/InternetChargeType
+      required:
+        - internet_charge_type
+      additionalProperties: false
+    DeleteNatGatewayResponseBody:
+      type: object
+      properties:
+        nat_gateway:
+          $ref: "#/components/schemas/NatGateway"
+        cancellation_id:
+          description: Billing cancellation ID started for the gateway's subscription items; null when no subscription item pays for it.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - nat_gateway
+        - cancellation_id
+      additionalProperties: false

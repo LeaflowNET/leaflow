@@ -1,0 +1,1803 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Sandbox API
+  version: 1.0.0
+  description: |-
+    Manage fast-boot isolated microVM sandboxes for AI agents, code execution, and ephemeral
+    development environments.
+
+    ## Authentication
+
+    Every management request carries a project-scoped bearer token (`bearerAuth`). Neither the path
+    nor headers carry a `project_id`; the current project is determined by the token.
+
+    For direct programmatic sandbox creation and execution via the E2B-compatible regional API
+    endpoint (`e2b_api_url` on each `Region`), create a project API key via `POST /api/v1/api-keys`
+    and pass it as `X-API-Key`.
+
+    ## Resource Identifiers
+
+    - Sandboxes use DNS-safe lowercase identifiers (`sbx-<26-char-crockford-base32>`) so hostnames
+      such as `{port}-{sandboxId}.{sandboxDomain}` remain RFC 1123 and wildcard-TLS compliant.
+    - Regions use Compute region identifiers (`region_...`).
+    - Templates use `sbxtpl_...` identifiers and API keys use `sbxkey_...` identifiers.
+servers:
+  - url: https://sandbox.leaflow.cloud
+    description: Leaflow Sandbox management plane
+security:
+  - bearerAuth: []
+tags:
+  - name: Regions
+    description: Discover available sandbox regions and regional endpoints
+  - name: Enablement
+    description: Activate, inspect, and deactivate Sandbox for the current project
+  - name: Sandboxes
+    description: Create, inspect, pause, resume, extend, execute commands in, and delete sandboxes
+  - name: Templates
+    description: Browse public templates and manage project-private templates
+  - name: API Keys
+    description: Manage project API keys for the E2B-compatible regional API
+  - name: Usage
+    description: Inspect project compute, paused storage, and egress usage summaries
+paths:
+  /api/v1/regions:
+    get:
+      summary: List available sandbox regions
+      operationId: list-regions
+      tags:
+        - Regions
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegionListResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/regions/{regionId}:
+    get:
+      summary: Get a sandbox region
+      operationId: get-region
+      tags:
+        - Regions
+      parameters:
+        - $ref: "#/components/parameters/RegionId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegionResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/enablement:
+    get:
+      summary: Get project Sandbox enablement status and quotas
+      operationId: get-enablement
+      tags:
+        - Enablement
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Enable Sandbox for the current project
+      description: |-
+        Initiates or confirms Sandbox enablement for the project. May return `status: pending_payment`
+        with a `checkout_session_id` when billing checkout completion is required, or `status: active`
+        when activation completes immediately.
+      operationId: enable-sandbox
+      x-leaflow-console-only: true
+      tags:
+        - Enablement
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnableSandboxRequest"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Disable Sandbox for the current project
+      description: |-
+        Cancels Sandbox enablement for the project. Requires that all active and paused sandboxes
+        have been deleted first; otherwise returns a conflict error.
+      operationId: disable-sandbox
+      x-leaflow-console-only: true
+      tags:
+        - Enablement
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes:
+    get:
+      summary: List sandboxes in the current project
+      operationId: list-sandboxes
+      tags:
+        - Sandboxes
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Filter by region identifier (`region_...`).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: status
+          in: query
+          required: false
+          description: Filter by sandbox lifecycle status.
+          schema:
+            $ref: "#/components/schemas/SandboxStatus"
+        - name: template_id
+          in: query
+          required: false
+          description: Filter by template identifier (`sbxtpl_...`).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - $ref: "#/components/parameters/Query"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxListResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a sandbox
+      description: |-
+        Provisions a new isolated microVM sandbox in the requested region from a public or
+        project-private template. Provide `Idempotency-Key` to safely retry creation requests.
+      operationId: create-sandbox
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSandboxRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes/{sandboxId}:
+    get:
+      summary: Get a sandbox
+      operationId: get-sandbox
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a sandbox
+      description: Permanently stops and destroys the sandbox and any paused snapshot state.
+      operationId: delete-sandbox
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes/{sandboxId}:pause:
+    post:
+      summary: Pause a running sandbox
+      description: Captures memory and disk state so the sandbox can be resumed later without re-initializing.
+      operationId: pause-sandbox
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes/{sandboxId}:resume:
+    post:
+      summary: Resume a paused sandbox
+      operationId: resume-sandbox
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeSandboxRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes/{sandboxId}:extend:
+    post:
+      summary: Extend a running sandbox timeout
+      operationId: extend-sandbox
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExtendSandboxRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes/{sandboxId}:issueAccessToken:
+    post:
+      summary: Issue a short-lived sandbox data-plane access token
+      description: |-
+        Mints a short-lived signed ticket bound to this project, region, sandbox, and optional port
+        allow-list for direct browser or client access to exposed sandbox services.
+      operationId: issue-sandbox-access-token
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueSandboxAccessTokenRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxAccessTokenResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/sandboxes/{sandboxId}:exec:
+    post:
+      summary: Execute a bounded non-interactive command inside a running sandbox
+      description: |-
+        Convenience endpoint for quick console verification and non-interactive commands. Execution
+        timeout is capped at 60 seconds and combined stdout/stderr output is truncated at 1 MiB.
+        Command arguments and output are never written to audit or service logs.
+      operationId: exec-sandbox-command
+      tags:
+        - Sandboxes
+      parameters:
+        - $ref: "#/components/parameters/SandboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecSandboxRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecSandboxResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/templates:
+    get:
+      summary: List public and project-private templates
+      operationId: list-templates
+      tags:
+        - Templates
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: visibility
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/TemplateVisibility"
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/TemplateStatus"
+        - $ref: "#/components/parameters/Query"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateListResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a project-private sandbox template
+      operationId: create-template
+      tags:
+        - Templates
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTemplateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/templates/{templateId}:
+    get:
+      summary: Get a sandbox template
+      operationId: get-template
+      tags:
+        - Templates
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a project-private sandbox template
+      operationId: delete-template
+      tags:
+        - Templates
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/templates/{templateId}/builds:
+    get:
+      summary: List immutable build history for a sandbox template
+      description: |-
+        Returns historical and in-flight OCI-to-microVM builds ordered newest version first.
+      operationId: list-template-builds
+      tags:
+        - Templates
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of builds to return (default 20, max 50).
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateBuildListResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/templates/{templateId}/build:
+    get:
+      summary: Get template async OCI build status and logs
+      description: |-
+        Returns build progress, timestamps, and sanitized regional build logs
+        for a specific build (`build_id`) or the latest build when omitted
+        (public templates return status/progress only).
+      operationId: get-template-build
+      tags:
+        - Templates
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+        - name: build_id
+          in: query
+          required: false
+          description: Optional build identifier (`sbxbld_...`). Defaults to the latest build.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateBuildResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/templates/{templateId}:rebuild:
+    post:
+      summary: Rebuild a project-private sandbox template from its OCI image
+      description: Triggers an asynchronous OCI rebuild on the regional runtime.
+      operationId: rebuild-template
+      tags:
+        - Templates
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RebuildTemplateRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/api-keys:
+    get:
+      summary: List project Sandbox API keys
+      operationId: list-api-keys
+      tags:
+        - API Keys
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ApiKeyStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyListResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a project Sandbox API key
+      description: |-
+        Creates a new API key for the E2B-compatible regional API. The plaintext `secret` is
+        returned only once in this creation response and cannot be retrieved again.
+      operationId: create-api-key
+      tags:
+        - API Keys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateApiKeyRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateApiKeyResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/api-keys/{keyId}:
+    get:
+      summary: Get a Sandbox API key
+      operationId: get-api-key
+      tags:
+        - API Keys
+      parameters:
+        - $ref: "#/components/parameters/KeyId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/api-keys/{keyId}:revoke:
+    post:
+      summary: Revoke a Sandbox API key
+      description: Irreversibly revokes the API key. Revoked keys remain visible in audit history.
+      operationId: revoke-api-key
+      tags:
+        - API Keys
+      parameters:
+        - $ref: "#/components/parameters/KeyId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/usage/summary:
+    get:
+      summary: Get project Sandbox usage summary
+      operationId: get-usage-summary
+      tags:
+        - Usage
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: Inclusive UTC start timestamp. Defaults to 30 days ago; maximum window is 90 days.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Exclusive UTC end timestamp. Defaults to now.
+          schema:
+            type: string
+            format: date-time
+        - name: region_id
+          in: query
+          required: false
+          description: Optional region identifier (`region_...`) filter.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageSummaryResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  parameters:
+    RegionId:
+      name: regionId
+      in: path
+      required: true
+      description: Region identifier (`region_...`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    SandboxId:
+      name: sandboxId
+      in: path
+      required: true
+      description: DNS-safe sandbox identifier (`sbx-...`).
+      schema:
+        type: string
+        pattern: "^sbx-[0-9a-hjkmnp-tv-z]{26}$"
+    TemplateId:
+      name: templateId
+      in: path
+      required: true
+      description: Template identifier (`sbxtpl_...`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    KeyId:
+      name: keyId
+      in: path
+      required: true
+      description: API key identifier (`sbxkey_...`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    Query:
+      name: q
+      in: query
+      required: false
+      description: Substring search query.
+      schema:
+        type: string
+        maxLength: 128
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Client-supplied idempotency key for safe request retries.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+  schemas:
+    RegionStatus:
+      type: string
+      enum:
+        - available
+        - maintenance
+        - unavailable
+    Region:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Compute region identifier (`region_...`).
+        code:
+          type: string
+        name:
+          type: string
+        country_code:
+          type: string
+        status:
+          $ref: "#/components/schemas/RegionStatus"
+        e2b_api_url:
+          type: string
+          format: uri
+          description: Base URL for E2B SDK and direct regional sandbox API calls.
+        sandbox_domain:
+          type: string
+          description: Dedicated domain used for exposed sandbox ports (`{port}-{sandboxId}.{sandbox_domain}`).
+        default_idle_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 60
+        max_lifetime_seconds:
+          type: integer
+          format: int32
+          minimum: 60
+        paused_retention_seconds:
+          type: integer
+          format: int32
+          minimum: 300
+      required:
+        - id
+        - code
+        - name
+        - country_code
+        - status
+        - e2b_api_url
+        - sandbox_domain
+        - default_idle_timeout_seconds
+        - max_lifetime_seconds
+        - paused_retention_seconds
+    RegionResource:
+      type: object
+      additionalProperties: false
+      properties:
+        region:
+          $ref: "#/components/schemas/Region"
+      required:
+        - region
+    RegionListResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        regions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Region"
+      required:
+        - regions
+    EnablementStatus:
+      type: string
+      enum:
+        - not_enabled
+        - pending_payment
+        - active
+        - suspended
+        - cancelled
+    ProjectQuotas:
+      type: object
+      additionalProperties: false
+      properties:
+        max_concurrent_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        max_paused_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        max_vcpu:
+          type: integer
+          format: int32
+          minimum: 0
+        max_memory_mib:
+          type: integer
+          format: int64
+          minimum: 0
+        max_disk_gib:
+          type: integer
+          format: int64
+          minimum: 0
+        max_templates:
+          type: integer
+          format: int32
+          minimum: 0
+        egress_bandwidth_mbps:
+          type: integer
+          format: int32
+          minimum: 0
+      required:
+        - max_concurrent_sandboxes
+        - max_paused_sandboxes
+        - max_vcpu
+        - max_memory_mib
+        - max_disk_gib
+        - max_templates
+        - egress_bandwidth_mbps
+    ProjectQuotaUsage:
+      type: object
+      additionalProperties: false
+      properties:
+        active_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        paused_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        active_vcpu:
+          type: integer
+          format: int32
+          minimum: 0
+        active_memory_mib:
+          type: integer
+          format: int64
+          minimum: 0
+        active_disk_gib:
+          type: integer
+          format: int64
+          minimum: 0
+        private_templates:
+          type: integer
+          format: int32
+          minimum: 0
+      required:
+        - active_sandboxes
+        - paused_sandboxes
+        - active_vcpu
+        - active_memory_mib
+        - active_disk_gib
+        - private_templates
+    Enablement:
+      type: object
+      additionalProperties: false
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/EnablementStatus"
+        plan_id:
+          type:
+            - string
+            - "null"
+        checkout_session_id:
+          type:
+            - string
+            - "null"
+        checkout_url:
+          type:
+            - string
+            - "null"
+        subscription_id:
+          type:
+            - string
+            - "null"
+        quotas:
+          $ref: "#/components/schemas/ProjectQuotas"
+        usage:
+          $ref: "#/components/schemas/ProjectQuotaUsage"
+        activated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - project_id
+        - status
+        - plan_id
+        - checkout_session_id
+        - checkout_url
+        - subscription_id
+        - quotas
+        - usage
+        - activated_at
+        - updated_at
+    EnablementResource:
+      type: object
+      additionalProperties: false
+      properties:
+        enablement:
+          $ref: "#/components/schemas/Enablement"
+      required:
+        - enablement
+    EnableSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        return_url:
+          type: string
+          format: uri
+        cancel_url:
+          type: string
+          format: uri
+    SandboxStatus:
+      type: string
+      enum:
+        - creating
+        - running
+        - pausing
+        - paused
+        - resuming
+        - stopping
+        - stopped
+        - failed
+    SandboxStopReason:
+      type: string
+      enum:
+        - user_killed
+        - timeout
+        - idle_timeout
+        - max_lifetime
+        - quota_exceeded
+        - billing_suspended
+        - admin_terminated
+        - node_failed
+        - create_failed
+    EgressPolicy:
+      type: string
+      enum:
+        - internet_only
+        - deny_all
+    Sandbox:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: "^sbx-[0-9a-hjkmnp-tv-z]{26}$"
+        project_id:
+          type: string
+          format: uuid
+        region_id:
+          type: string
+        region_code:
+          type: string
+        template_id:
+          type: string
+        template_alias:
+          type: string
+        status:
+          $ref: "#/components/schemas/SandboxStatus"
+        stop_reason:
+          anyOf:
+            - $ref: "#/components/schemas/SandboxStopReason"
+            - type: "null"
+        vcpu:
+          type: integer
+          format: int32
+          minimum: 1
+        memory_mib:
+          type: integer
+          format: int64
+          minimum: 128
+        disk_gib:
+          type: integer
+          format: int64
+          minimum: 1
+        egress_policy:
+          $ref: "#/components/schemas/EgressPolicy"
+        sandbox_domain:
+          type: string
+        e2b_api_url:
+          type: string
+          format: uri
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+        idle_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 60
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        max_expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        paused_expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        started_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        paused_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        stopped_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - project_id
+        - region_id
+        - region_code
+        - template_id
+        - template_alias
+        - status
+        - stop_reason
+        - vcpu
+        - memory_mib
+        - disk_gib
+        - egress_policy
+        - sandbox_domain
+        - e2b_api_url
+        - metadata
+        - timeout_seconds
+        - idle_timeout_seconds
+        - expires_at
+        - max_expires_at
+        - paused_expires_at
+        - started_at
+        - paused_at
+        - stopped_at
+        - created_at
+        - updated_at
+    SandboxResource:
+      type: object
+      additionalProperties: false
+      properties:
+        sandbox:
+          $ref: "#/components/schemas/Sandbox"
+      required:
+        - sandbox
+    SandboxListResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        sandboxes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Sandbox"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - sandboxes
+        - pagination
+    CreateSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        region_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Target region identifier (`region_...`).
+        template:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Template identifier (`sbxtpl_...`) or alias (for example, `base` or `code`).
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 86400
+        idle_timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 60
+          maximum: 86400
+        egress_policy:
+          $ref: "#/components/schemas/EgressPolicy"
+        env_vars:
+          type: object
+          description: Initial environment variables injected into the sandbox; never persisted or logged.
+          additionalProperties:
+            type: string
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+      required:
+        - region_id
+        - template
+    ResumeSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 86400
+    ExtendSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 86400
+      required:
+        - timeout_seconds
+    IssueSandboxAccessTokenRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        ports:
+          type: array
+          maxItems: 16
+          items:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 65535
+        ttl_seconds:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 300
+    SandboxAccessToken:
+      type: object
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        ports:
+          type: array
+          items:
+            type: integer
+            format: int32
+        host_template:
+          type: string
+          description: Hostname pattern for exposed ports (for example, `{port}-sbx-....sandbox.onleaflow.cloud`).
+      required:
+        - token
+        - expires_at
+        - ports
+        - host_template
+    SandboxAccessTokenResource:
+      type: object
+      additionalProperties: false
+      properties:
+        access_token:
+          $ref: "#/components/schemas/SandboxAccessToken"
+      required:
+        - access_token
+    ExecSandboxRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        command:
+          type: string
+          minLength: 1
+          maxLength: 8192
+        cwd:
+          type: string
+          maxLength: 512
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 60
+      required:
+        - command
+    ExecSandboxResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        exit_code:
+          type: integer
+          format: int32
+        stdout:
+          type: string
+        stderr:
+          type: string
+        duration_ms:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+      required:
+        - exit_code
+        - stdout
+        - stderr
+        - duration_ms
+        - truncated
+    TemplateVisibility:
+      type: string
+      enum:
+        - public
+        - private
+    TemplateStatus:
+      type: string
+      enum:
+        - building
+        - ready
+        - failed
+    Template:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        project_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        region_id:
+          type: string
+        region_code:
+          type: string
+        alias:
+          type: string
+        description:
+          type: string
+        visibility:
+          $ref: "#/components/schemas/TemplateVisibility"
+        source_image:
+          type: string
+        image_digest:
+          type:
+            - string
+            - "null"
+        active_build_id:
+          type:
+            - string
+            - "null"
+          description: Currently active build (`sbxbld_...`) serving live sandbox boots.
+        latest_build_id:
+          type:
+            - string
+            - "null"
+          description: Most recent build (`sbxbld_...`), which may be building during a zero-downtime rebuild.
+        latest_build_status:
+          anyOf:
+            - $ref: "#/components/schemas/TemplateStatus"
+            - type: "null"
+          description: Status of the most recent build independent of the currently active build.
+        vcpu:
+          type: integer
+          format: int32
+          minimum: 1
+        memory_mib:
+          type: integer
+          format: int64
+          minimum: 128
+        disk_gib:
+          type: integer
+          format: int64
+          minimum: 1
+        exposed_ports:
+          type: array
+          items:
+            type: integer
+            format: int32
+        readiness_port:
+          type:
+            - integer
+            - "null"
+          format: int32
+        readiness_path:
+          type:
+            - string
+            - "null"
+        dns_servers:
+          type: array
+          items:
+            type: string
+        egress_policy:
+          $ref: "#/components/schemas/EgressPolicy"
+        status:
+          $ref: "#/components/schemas/TemplateStatus"
+        build_progress:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        build_started_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        build_finished_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        error_message:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - project_id
+        - region_id
+        - region_code
+        - alias
+        - description
+        - visibility
+        - source_image
+        - image_digest
+        - active_build_id
+        - latest_build_id
+        - latest_build_status
+        - vcpu
+        - memory_mib
+        - disk_gib
+        - exposed_ports
+        - readiness_port
+        - readiness_path
+        - dns_servers
+        - egress_policy
+        - status
+        - build_progress
+        - build_started_at
+        - build_finished_at
+        - error_message
+        - created_at
+        - updated_at
+    TemplateBuild:
+      type: object
+      additionalProperties: false
+      properties:
+        build_id:
+          type: string
+          description: Immutable template build identifier (`sbxbld_...`).
+        template_id:
+          type: string
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/TemplateStatus"
+        progress:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        message:
+          type:
+            - string
+            - "null"
+        lines:
+          type: array
+          items:
+            type: string
+        started_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        finished_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - build_id
+        - template_id
+        - version
+        - status
+        - progress
+        - message
+        - lines
+        - started_at
+        - finished_at
+    TemplateBuildResource:
+      type: object
+      additionalProperties: false
+      properties:
+        build:
+          $ref: "#/components/schemas/TemplateBuild"
+      required:
+        - build
+    TemplateBuildSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Immutable template build identifier (`sbxbld_...`).
+        template_id:
+          type: string
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+        source_image:
+          type: string
+        image_digest:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/TemplateStatus"
+        progress:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        error_message:
+          type:
+            - string
+            - "null"
+        triggered_by:
+          type: string
+        is_active:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - template_id
+        - version
+        - source_image
+        - image_digest
+        - status
+        - progress
+        - error_message
+        - triggered_by
+        - is_active
+        - started_at
+        - finished_at
+        - created_at
+    TemplateBuildListResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        builds:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateBuildSummary"
+      required:
+        - builds
+    RebuildTemplateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        registry_username:
+          type: string
+          maxLength: 256
+          writeOnly: true
+          description: Optional ephemeral private OCI registry username; never persisted or logged.
+        registry_password:
+          type: string
+          maxLength: 2048
+          writeOnly: true
+          description: Optional ephemeral private OCI registry password or token; never persisted or logged.
+    TemplateResource:
+      type: object
+      additionalProperties: false
+      properties:
+        template:
+          $ref: "#/components/schemas/Template"
+      required:
+        - template
+    TemplateListResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        templates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Template"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - templates
+        - pagination
+    CreateTemplateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        region_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        alias:
+          type: string
+          minLength: 2
+          maxLength: 48
+          pattern: "^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$"
+        description:
+          type: string
+          maxLength: 500
+        source_image:
+          type: string
+          minLength: 3
+          maxLength: 512
+        vcpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 16
+        memory_mib:
+          type: integer
+          format: int64
+          minimum: 256
+          maximum: 32768
+        disk_gib:
+          type: integer
+          format: int64
+          minimum: 2
+          maximum: 100
+        exposed_ports:
+          type: array
+          maxItems: 16
+          items:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 65535
+        readiness_port:
+          type:
+            - integer
+            - "null"
+          format: int32
+          minimum: 1
+          maximum: 65535
+        readiness_path:
+          type:
+            - string
+            - "null"
+          maxLength: 256
+        dns_servers:
+          type: array
+          maxItems: 4
+          description: Public IPv4/IPv6 DNS resolvers only; private and link-local addresses are rejected.
+          items:
+            type: string
+        egress_policy:
+          $ref: "#/components/schemas/EgressPolicy"
+        registry_username:
+          type: string
+          maxLength: 256
+          writeOnly: true
+          description: Optional ephemeral private OCI registry username; never persisted or logged.
+        registry_password:
+          type: string
+          maxLength: 2048
+          writeOnly: true
+          description: Optional ephemeral private OCI registry password or token; never persisted or logged.
+      required:
+        - region_id
+        - alias
+        - source_image
+        - vcpu
+        - memory_mib
+        - disk_gib
+    ApiKeyStatus:
+      type: string
+      enum:
+        - active
+        - revoked
+    ApiKey:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        key_prefix:
+          type: string
+        last_four:
+          type: string
+        status:
+          $ref: "#/components/schemas/ApiKeyStatus"
+        created_by:
+          type: string
+          format: uuid
+        last_used_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        revoked_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - project_id
+        - name
+        - key_prefix
+        - last_four
+        - status
+        - created_by
+        - last_used_at
+        - expires_at
+        - revoked_at
+        - created_at
+    ApiKeyResource:
+      type: object
+      additionalProperties: false
+      properties:
+        api_key:
+          $ref: "#/components/schemas/ApiKey"
+      required:
+        - api_key
+    ApiKeyListResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        api_keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApiKey"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - api_keys
+        - pagination
+    CreateApiKeyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - name
+    CreateApiKeyResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        api_key:
+          $ref: "#/components/schemas/ApiKey"
+        secret:
+          type: string
+          description: Full API key secret (`sbx_live_...`). Returned only at creation time.
+      required:
+        - api_key
+        - secret
+    RegionUsageSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        region_id:
+          type: string
+        region_code:
+          type: string
+        vcpu_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        memory_gib_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        paused_storage_gib_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        egress_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        active_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        paused_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+      required:
+        - region_id
+        - region_code
+        - vcpu_seconds
+        - memory_gib_seconds
+        - paused_storage_gib_seconds
+        - egress_bytes
+        - active_sandboxes
+        - paused_sandboxes
+    UsageSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        vcpu_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        memory_gib_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        paused_storage_gib_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        egress_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        active_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        paused_sandboxes:
+          type: integer
+          format: int32
+          minimum: 0
+        total_sandboxes_created:
+          type: integer
+          format: int64
+          minimum: 0
+        by_region:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegionUsageSummary"
+      required:
+        - from
+        - to
+        - vcpu_seconds
+        - memory_gib_seconds
+        - paused_storage_gib_seconds
+        - egress_bytes
+        - active_sandboxes
+        - paused_sandboxes
+        - total_sandboxes_created
+        - by_region
+    UsageSummaryResource:
+      type: object
+      additionalProperties: false
+      properties:
+        summary:
+          $ref: "#/components/schemas/UsageSummary"
+      required:
+        - summary

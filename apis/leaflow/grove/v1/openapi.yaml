@@ -1,0 +1,2617 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Grove API
+  version: 1.0.0
+  description: |-
+    Leaflow Grove is the managed Kubernetes service for Leaflow projects, providing
+    hosted control planes, dedicated VPC private endpoints, managed worker node pools,
+    CSI persistent volumes, and managed cluster addons.
+
+    ## Authentication
+
+    Tenant endpoints carry an IAM project-scoped token (`ScopedToken`). Project identity is
+    derived strictly from the verified token and never appears in the URL path or headers.
+    Read-only catalog endpoints (`/api/v1/regions`, `/api/v1/kubernetes-versions`,
+    `/api/v1/node-specs`) accept unauthenticated requests for pre-sign-in configuration.
+
+    ## Conventions
+
+    - **Identifiers.** Grove resources use fixed TypeID prefixes (`gcls_`, `gnp_`, `gnode_`,
+      `gvol_`, `gaddon_`, `gevt_`, `gver_`, `gspec_`). Compute references use Compute TypeIDs
+      (`region_`, `zone_`, `vpc_`, `subnet_`, `sg_`, `ins_`, `vol_`, `voltype_`). Project IDs
+      remain UUIDs.
+    - **Async Operations.** Custom actions use `POST /api/v1/<collection>/{id}:<action>` and
+      return `202 Accepted` while running asynchronously. Concurrent conflicting mutations
+      fail with `409 GROVE_RESOURCE_BUSY`.
+    - **Strict Compatibility.** Internal platform-leased clusters are invisible to tenant APIs.
+servers:
+  - url: https://grove.leaflow.cloud
+security:
+  - bearerAuth: []
+tags:
+  - name: catalog
+    description: Read-only regional availability, Kubernetes version matrix, and node specs.
+  - name: enablement
+    description: Project service enablement and effective regional quotas.
+  - name: clusters
+    description: Managed Kubernetes clusters, credentials, upgrades, events, and volumes.
+  - name: node-pools
+    description: Managed static and auto-provisioned worker node pools.
+  - name: nodes
+    description: Worker node inspection and lifecycle operations.
+  - name: addons
+    description: Managed cluster addons.
+paths:
+  /api/v1/regions:
+    get:
+      summary: List available Grove regions
+      description: Returns regions where Leaflow Grove is available for cluster creation.
+      operationId: list-regions
+      tags:
+        - catalog
+      security: []
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegionListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/kubernetes-versions:
+    get:
+      summary: List supported Kubernetes versions
+      description: Lists supported Kubernetes versions for a region, including upgrade paths.
+      operationId: list-kubernetes-versions
+      tags:
+        - catalog
+      security: []
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional Compute region TypeID (`region_...`) filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+        - name: support_status
+          in: query
+          description: Optional support lifecycle filter.
+          schema:
+            $ref: "#/components/schemas/VersionSupportStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KubernetesVersionListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/node-specs:
+    get:
+      summary: List sellable worker node specs
+      description: Lists public worker node specifications available in a region or availability zone.
+      operationId: list-node-specs
+      tags:
+        - catalog
+      security: []
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional Compute region TypeID (`region_...`) filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+        - name: availability_zone_id
+          in: query
+          description: Optional Compute availability zone TypeID (`zone_...`) filter.
+          schema:
+            $ref: "#/components/schemas/AvailabilityZoneId"
+        - name: category
+          in: query
+          description: Optional hardware category filter.
+          schema:
+            $ref: "#/components/schemas/NodeSpecCategory"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeSpecListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/pricing:
+    get:
+      summary: Get active regional pay-as-you-go pricing
+      description: Returns active published Billing rate card unit prices for Leaflow Grove control planes, worker node specs, and CSI volume types.
+      operationId: get-pricing
+      tags:
+        - catalog
+      security: []
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional Compute region TypeID (`region_...`) filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+        - name: currency
+          in: query
+          description: Optional ISO-4217 3-letter currency code (defaults to CNY).
+          schema:
+            type: string
+            pattern: "^[A-Z]{3}$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PricingResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/enablement:
+    get:
+      summary: Get project enablement status
+      description: Returns whether Leaflow Grove is enabled for the authenticated project, including pending Billing checkout details and active subscription ID.
+      operationId: get-enablement
+      tags:
+        - enablement
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Enable Leaflow Grove for the project
+      description: Starts the pay-as-you-go Leaflow Grove enablement workflow and returns the pending Billing checkout session for tenant confirmation.
+      operationId: enable-project
+      tags:
+        - enablement
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Disable Leaflow Grove for the project
+      description: Cancels the project's pay-as-you-go Grove subscription once all project clusters have been deleted.
+      operationId: disable-project
+      tags:
+        - enablement
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnablementResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/quotas:
+    get:
+      summary: List effective regional quotas
+      description: Returns effective project quotas and current usage for Grove resources in one or all regions.
+      operationId: list-quotas
+      tags:
+        - enablement
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional Compute region TypeID (`region_...`) filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters:
+    get:
+      summary: List clusters
+      description: Lists managed Kubernetes clusters in the authenticated project.
+      operationId: list-clusters
+      tags:
+        - clusters
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional Compute region TypeID filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+        - name: status
+          in: query
+          description: Optional cluster status filter.
+          schema:
+            $ref: "#/components/schemas/ClusterStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a cluster
+      description: Creates a hosted control plane Kubernetes cluster together with its VPC private endpoint and initial node pool.
+      operationId: create-cluster
+      tags:
+        - clusters
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateClusterRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}:
+    get:
+      summary: Get a cluster
+      description: Returns full details of a managed Kubernetes cluster in the authenticated project.
+      operationId: get-cluster
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a cluster
+      description: Updates mutable cluster metadata, labels, or API server public/private access and CIDR allowlist.
+      operationId: update-cluster
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateClusterRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a cluster
+      description: Asynchronously tears down all worker nodes, private endpoint proxies, managed routes, optional CSI volumes, and the hosted control plane.
+      operationId: delete-cluster
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - name: delete_volumes
+          in: query
+          description: Whether to release CSI volumes owned by this cluster. Defaults to false to protect stateful data.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}:upgrade:
+    post:
+      summary: Upgrade cluster control plane
+      description: Performs an in-place zero-downtime upgrade of the hosted control plane by at most one minor Kubernetes version.
+      operationId: upgrade-cluster
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpgradeClusterRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/kubeconfig:
+    get:
+      summary: Download cluster kubeconfig
+      description: Issues a scoped kubeconfig YAML document targeting either the public or VPC private API server endpoint. Never cached.
+      operationId: get-cluster-kubeconfig
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - name: access_type
+          in: query
+          description: Target API server endpoint (`public` or `private`). Defaults to `public` if enabled, otherwise `private`.
+          schema:
+            $ref: "#/components/schemas/ApiServerAccessType"
+        - name: ttl_seconds
+          in: query
+          description: Optional credential validity in seconds (default 86400, max 2592000).
+          schema:
+            type: integer
+            format: int64
+            minimum: 300
+            maximum: 2592000
+            default: 86400
+        - name: access_role
+          in: query
+          description: Optional narrower Kubernetes RBAC role requested by a cluster administrator (cannot exceed caller's effective IAM/access-entry ceiling).
+          schema:
+            $ref: "#/components/schemas/ClusterAccessRole"
+        - name: namespaces
+          in: query
+          description: Optional comma-separated Kubernetes namespaces when requesting a namespace-scoped role.
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always set to `no-store`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KubeconfigResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}:rotate-credentials:
+    post:
+      summary: Rotate cluster client credentials
+      description: Increments credential generation and revokes previously issued client certificates for the cluster.
+      operationId: rotate-cluster-credentials
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/events:
+    get:
+      summary: List cluster lifecycle events
+      description: Lists strongly consistent lifecycle events for the cluster, ordered newest first.
+      operationId: list-cluster-events
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterEventListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/volumes:
+    get:
+      summary: List CSI volumes provisioned for a cluster
+      description: Lists Compute block volumes dynamically provisioned by the CSI driver for this cluster.
+      operationId: list-cluster-volumes
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterVolumeListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/volume-snapshots:
+    get:
+      summary: List CSI volume snapshots for a cluster
+      description: Lists Compute block volume snapshots dynamically created by the CSI snapshotter for this cluster.
+      operationId: list-cluster-volume-snapshots
+      tags:
+        - clusters
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterVolumeSnapshotListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/node-pools:
+    get:
+      summary: List node pools
+      description: Lists worker node pools belonging to the cluster.
+      operationId: list-node-pools
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a node pool
+      description: Adds a new static or auto-provisioned worker node pool to the cluster.
+      operationId: create-node-pool
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNodePoolRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/node-pools/{nodePoolId}:
+    get:
+      summary: Get a node pool
+      description: Returns details of a single node pool.
+      operationId: get-node-pool
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodePoolId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a node pool
+      description: Updates node pool auto-repair settings, scaling bounds, labels, or taints.
+      operationId: update-node-pool
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodePoolId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNodePoolRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a node pool
+      description: Drains and releases all worker nodes in the pool. Refuses deleting the last active pool with 409 GROVE_LAST_NODE_POOL_REQUIRED.
+      operationId: delete-node-pool
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodePoolId"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/node-pools/{nodePoolId}:scale:
+    post:
+      summary: Scale a node pool
+      description: Sets a new desired node count for a static node pool.
+      operationId: scale-node-pool
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodePoolId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScaleNodePoolRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/node-pools/{nodePoolId}:upgrade:
+    post:
+      summary: Upgrade a node pool
+      description: Performs a surge rolling replacement of all nodes in the pool to match the cluster control plane version.
+      operationId: upgrade-node-pool
+      tags:
+        - node-pools
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodePoolId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpgradeNodePoolRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodePoolResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/nodes:
+    get:
+      summary: List cluster worker nodes
+      description: Lists worker nodes in the cluster, optionally filtered by node pool or status.
+      operationId: list-nodes
+      tags:
+        - nodes
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - name: node_pool_id
+          in: query
+          description: Optional node pool TypeID filter.
+          schema:
+            $ref: "#/components/schemas/NodePoolId"
+        - name: status
+          in: query
+          description: Optional node status filter.
+          schema:
+            $ref: "#/components/schemas/NodeStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/nodes/{nodeId}:
+    get:
+      summary: Get a worker node
+      description: Returns details of a single worker node.
+      operationId: get-node
+      tags:
+        - nodes
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/nodes/{nodeId}:cordon:
+    post:
+      summary: Cordon a worker node
+      description: Marks the node unschedulable in Kubernetes.
+      operationId: cordon-node
+      tags:
+        - nodes
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/nodes/{nodeId}:uncordon:
+    post:
+      summary: Uncordon a worker node
+      description: Marks the node schedulable again in Kubernetes.
+      operationId: uncordon-node
+      tags:
+        - nodes
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/nodes/{nodeId}:drain:
+    post:
+      summary: Drain a worker node
+      description: Cordons the node and gracefully evicts workloads respecting PodDisruptionBudgets.
+      operationId: drain-node
+      tags:
+        - nodes
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodeId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DrainNodeRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/nodes/{nodeId}:replace:
+    post:
+      summary: Replace a worker node
+      description: Provisions a fresh replacement node, waits for Ready, then drains and releases the target node.
+      operationId: replace-node
+      tags:
+        - nodes
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/addons:
+    get:
+      summary: List managed cluster addons
+      description: Lists all managed addons and their installed state for the cluster.
+      operationId: list-cluster-addons
+      tags:
+        - addons
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddonListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/addons/{addonType}:
+    patch:
+      summary: Configure a managed addon
+      description: Enables, disables, or updates supported configuration fields of an optional managed addon.
+      operationId: update-cluster-addon
+      tags:
+        - addons
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - name: addonType
+          in: path
+          required: true
+          description: Managed addon identifier.
+          schema:
+            $ref: "#/components/schemas/AddonType"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAddonRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddonResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/access-entries:
+    get:
+      summary: List IAM-to-RBAC cluster access entries
+      description: Lists explicit Leaflow IAM principal to Kubernetes RBAC bindings configured on the cluster.
+      operationId: list-cluster-access-entries
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessEntryListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create an IAM-to-RBAC cluster access entry
+      description: Maps a Leaflow IAM user or service account to a Kubernetes ClusterRole or namespace-scoped Role on the cluster.
+      operationId: create-cluster-access-entry
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccessEntryRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterAccessEntryResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/access-entries/{entryId}:
+    patch:
+      summary: Update an IAM-to-RBAC cluster access entry
+      description: Updates the mapped Kubernetes RBAC role or allowed namespaces and synchronizes bindings on the cluster.
+      operationId: update-cluster-access-entry
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/AccessEntryId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccessEntryRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterAccessEntryResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete an IAM-to-RBAC cluster access entry
+      description: Deletes the access entry and immediately revokes its synchronized Kubernetes RBAC bindings.
+      operationId: delete-cluster-access-entry
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - $ref: "#/components/parameters/AccessEntryId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/workload-identities:
+    get:
+      summary: List cluster OIDC workload identity bindings (IRSA)
+      description: Lists Kubernetes ServiceAccount to Leaflow IAM ServiceAccount trust policies bound to this cluster's OIDC issuer.
+      operationId: list-cluster-workload-identities
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkloadIdentityListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a cluster OIDC workload identity binding (IRSA)
+      description: Authorizes a Kubernetes ServiceAccount (or namespace wildcard) in this cluster to exchange projected OIDC tokens for a Leaflow IAM ServiceAccount scoped token.
+      operationId: create-cluster-workload-identity
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkloadIdentityRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkloadIdentityBindingResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+  /api/v1/clusters/{clusterId}/workload-identities/{bindingId}:
+    delete:
+      summary: Delete a cluster OIDC workload identity binding (IRSA)
+      description: Revokes a Kubernetes ServiceAccount to Leaflow IAM ServiceAccount trust binding on this cluster's OIDC provider.
+      operationId: delete-cluster-workload-identity
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - name: bindingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+
+  parameters:
+    ClusterId:
+      name: clusterId
+      in: path
+      required: true
+      description: Cluster TypeID (`gcls_...`).
+      schema:
+        $ref: "#/components/schemas/ClusterId"
+    NodePoolId:
+      name: nodePoolId
+      in: path
+      required: true
+      description: Node pool TypeID (`gnp_...`).
+      schema:
+        $ref: "#/components/schemas/NodePoolId"
+    NodeId:
+      name: nodeId
+      in: path
+      required: true
+      description: Worker node TypeID (`gnode_...`).
+      schema:
+        $ref: "#/components/schemas/NodeId"
+    AccessEntryId:
+      name: entryId
+      in: path
+      required: true
+      description: Access entry TypeID (`gacc_...`).
+      schema:
+        $ref: "#/components/schemas/AccessEntryId"
+
+  schemas:
+    ClusterId:
+      type: string
+      pattern: "^gcls_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    NodePoolId:
+      type: string
+      pattern: "^gnp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    NodeId:
+      type: string
+      pattern: "^gnode_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    ClusterVolumeId:
+      type: string
+      pattern: "^gvol_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    ClusterVolumeSnapshotId:
+      type: string
+      pattern: "^gsnap_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    ClusterEventId:
+      type: string
+      pattern: "^gevt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    AccessEntryId:
+      type: string
+      pattern: "^gacc_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    AccessPrincipalType:
+      type: string
+      enum:
+        - user
+        - service_account
+    ClusterAccessRole:
+      type: string
+      enum:
+        - cluster_admin
+        - cluster_edit
+        - cluster_view
+        - namespace_admin
+        - namespace_edit
+        - namespace_view
+    KubernetesVersionId:
+      type: string
+      pattern: "^gver_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    NodeSpecId:
+      type: string
+      pattern: "^gspec_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    RegionId:
+      type: string
+      pattern: "^region_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    AvailabilityZoneId:
+      type: string
+      pattern: "^zone_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    VpcId:
+      type: string
+      pattern: "^vpc_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    SubnetId:
+      type: string
+      pattern: "^subnet_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+    SecurityGroupId:
+      type: string
+      pattern: "^sg_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+
+    RegionStatus:
+      type: string
+      enum:
+        - available
+        - draining
+        - disabled
+    VersionSupportStatus:
+      type: string
+      enum:
+        - active
+        - deprecated
+        - eol
+    NodeSpecCategory:
+      type: string
+      enum:
+        - general
+        - compute
+        - memory
+        - gpu
+    SaleStatus:
+      type: string
+      enum:
+        - on_sale
+        - sold_out
+        - off_sale
+    ControlPlaneTier:
+      type: string
+      enum:
+        - standard
+        - ha
+    CniType:
+      type: string
+      enum:
+        - cilium_overlay
+        - cilium_eni
+    EgressMode:
+      type: string
+      enum:
+        - vpc_only
+    ApiServerAccessType:
+      type: string
+      enum:
+        - public
+        - private
+    ProvisioningMode:
+      type: string
+      enum:
+        - static
+        - auto
+    ClusterStatus:
+      type: string
+      enum:
+        - pending
+        - provisioning
+        - running
+        - upgrading
+        - degraded
+        - suspended
+        - deleting
+        - failed
+    EnablementStatus:
+      type: string
+      enum:
+        - not_enabled
+        - pending
+        - active
+        - suspended
+        - failed
+        - ended
+    EnablementFailureReason:
+      type: string
+      enum:
+        - order_declined
+        - order_canceled
+        - order_expired
+        - checkout_expired
+    AccessState:
+      type: string
+      enum:
+        - enabled
+        - billing_suspended
+        - operator_suspended
+    NodePoolStatus:
+      type: string
+      enum:
+        - provisioning
+        - running
+        - scaling
+        - upgrading
+        - deleting
+        - failed
+    NodeStatus:
+      type: string
+      enum:
+        - provisioning
+        - joining
+        - ready
+        - not_ready
+        - draining
+        - releasing
+        - failed
+    ClusterVolumeStatus:
+      type: string
+      enum:
+        - creating
+        - available
+        - attaching
+        - in_use
+        - detaching
+        - resizing
+        - deleting
+    ClusterVolumeSnapshotStatus:
+      type: string
+      enum:
+        - provisioning
+        - available
+        - deleting
+        - deleted
+        - failed
+    AddonType:
+      type: string
+      enum:
+        - cilium
+        - coredns
+        - metrics_server
+        - csi
+        - ccm
+        - hubble
+        - karpenter
+        - gateway_api
+    AddonStatus:
+      type: string
+      enum:
+        - pending
+        - installed
+        - upgrading
+        - degraded
+        - disabled
+    TaintEffect:
+      type: string
+      enum:
+        - NoSchedule
+        - PreferNoSchedule
+        - NoExecute
+
+    NodeTaint:
+      type: object
+      additionalProperties: false
+      required:
+        - key
+        - effect
+      properties:
+        key:
+          type: string
+          minLength: 1
+          maxLength: 253
+        value:
+          type: string
+          maxLength: 63
+        effect:
+          $ref: "#/components/schemas/TaintEffect"
+
+    OffsetPagination:
+      allOf:
+        - $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+        - type: object
+          required:
+            - total_count
+
+    RegionResource:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - code
+        - name
+        - wildcard_domain
+        - default_pod_cidr
+        - default_service_cidr
+        - status
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        code:
+          type: string
+        name:
+          type: string
+        wildcard_domain:
+          type: string
+        default_pod_cidr:
+          type: string
+        default_service_cidr:
+          type: string
+        default_boot_volume_type_id:
+          type:
+            - string
+            - "null"
+          pattern: ^voltype_[0-9a-hjkmnp-tv-z]{26}$
+        default_boot_disk_size_gib:
+          type: integer
+          format: int64
+        status:
+          $ref: "#/components/schemas/RegionStatus"
+
+    RegionListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegionResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    KubernetesVersionResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - region_id
+        - version
+        - minor_version
+        - upgrade_targets
+        - is_default
+        - support_status
+      properties:
+        id:
+          $ref: "#/components/schemas/KubernetesVersionId"
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        version:
+          type: string
+        minor_version:
+          type: string
+        upgrade_targets:
+          type: array
+          items:
+            type: string
+        is_default:
+          type: boolean
+        support_status:
+          $ref: "#/components/schemas/VersionSupportStatus"
+
+    KubernetesVersionListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/KubernetesVersionResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    NodeSpecResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - region_id
+        - availability_zone_id
+        - name
+        - category
+        - vcpus
+        - memory_mib
+        - root_disk_gib
+        - max_pods
+        - billing_spec_key
+        - sale_status
+      properties:
+        id:
+          $ref: "#/components/schemas/NodeSpecId"
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        availability_zone_id:
+          $ref: "#/components/schemas/AvailabilityZoneId"
+        name:
+          type: string
+        category:
+          $ref: "#/components/schemas/NodeSpecCategory"
+        vcpus:
+          type: integer
+          format: int64
+        memory_mib:
+          type: integer
+          format: int64
+        root_disk_gib:
+          type: integer
+          format: int64
+        max_pods:
+          type: integer
+          format: int64
+        billing_spec_key:
+          type: string
+        sale_status:
+          $ref: "#/components/schemas/SaleStatus"
+
+    NodeSpecListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeSpecResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    ControlPlaneRateItem:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - region_code
+        - tier
+        - unit_amount
+        - unit_quantity
+        - hourly_amount
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        region_code:
+          type: string
+        tier:
+          $ref: "#/components/schemas/ControlPlaneTier"
+        unit_amount:
+          type: string
+        unit_quantity:
+          type: string
+        hourly_amount:
+          type: string
+
+    NodeSpecRateItem:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - region_code
+        - node_spec_id
+        - billing_spec_key
+        - unit_amount
+        - unit_quantity
+        - hourly_amount
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        region_code:
+          type: string
+        node_spec_id:
+          $ref: "#/components/schemas/NodeSpecId"
+        billing_spec_key:
+          type: string
+        unit_amount:
+          type: string
+        unit_quantity:
+          type: string
+        hourly_amount:
+          type: string
+
+    VolumeTypeRateItem:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - region_code
+        - volume_type_id
+        - volume_type_name
+        - unit_amount
+        - unit_quantity
+        - gib_hourly_amount
+        - gib_monthly_amount
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        region_code:
+          type: string
+        volume_type_id:
+          type: string
+        volume_type_name:
+          type: string
+        unit_amount:
+          type: string
+        unit_quantity:
+          type: string
+        gib_hourly_amount:
+          type: string
+        gib_monthly_amount:
+          type: string
+
+    LoadBalancerMode:
+      type: string
+      enum:
+        - public
+        - internal
+
+    LoadBalancerRateItem:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - region_code
+        - mode
+        - unit_amount
+        - unit_quantity
+        - hourly_amount
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        region_code:
+          type: string
+        mode:
+          $ref: "#/components/schemas/LoadBalancerMode"
+        unit_amount:
+          type: string
+        unit_quantity:
+          type: string
+        hourly_amount:
+          type: string
+
+    PricingResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - product_id
+        - currency
+        - control_plane_rates
+        - node_spec_rates
+        - volume_type_rates
+        - load_balancer_rates
+      properties:
+        product_id:
+          type: string
+        plan_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        currency:
+          type: string
+        control_plane_rates:
+          type: array
+          items:
+            $ref: "#/components/schemas/ControlPlaneRateItem"
+        node_spec_rates:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeSpecRateItem"
+        volume_type_rates:
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeTypeRateItem"
+        load_balancer_rates:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoadBalancerRateItem"
+
+    EnablementResource:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - status
+        - access_state
+      properties:
+        enabled:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/EnablementStatus"
+        access_state:
+          $ref: "#/components/schemas/AccessState"
+        plan_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        checkout_session_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        subscription_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        failure_reason:
+          oneOf:
+            - $ref: "#/components/schemas/EnablementFailureReason"
+            - type: "null"
+        enabled_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        activated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        ended_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+
+    QuotaResource:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - max_clusters
+        - used_clusters
+        - max_nodes
+        - used_nodes
+        - max_vcpus
+        - used_vcpus
+        - max_volume_gib
+        - used_volume_gib
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        max_clusters:
+          type: integer
+          format: int64
+        used_clusters:
+          type: integer
+          format: int64
+        max_nodes:
+          type: integer
+          format: int64
+        used_nodes:
+          type: integer
+          format: int64
+        max_vcpus:
+          type: integer
+          format: int64
+        used_vcpus:
+          type: integer
+          format: int64
+        max_volume_gib:
+          type: integer
+          format: int64
+        used_volume_gib:
+          type: integer
+          format: int64
+
+    QuotaListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaResource"
+
+    InitialNodePoolInput:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - node_spec_id
+        - desired_count
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{0,62}$"
+        provisioning_mode:
+          $ref: "#/components/schemas/ProvisioningMode"
+        node_spec_id:
+          $ref: "#/components/schemas/NodeSpecId"
+        boot_disk_volume_type_id:
+          type: string
+          pattern: ^voltype_[0-9a-hjkmnp-tv-z]{26}$
+        boot_disk_size_gib:
+          type: integer
+          format: int64
+          minimum: 20
+          maximum: 2048
+        allowed_node_spec_ids:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/NodeSpecId"
+        subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+        security_group_ids:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/SecurityGroupId"
+        egress_mode:
+          $ref: "#/components/schemas/EgressMode"
+        desired_count:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 200
+        min_count:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 200
+        max_count:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 500
+        auto_repair:
+          type: boolean
+          default: true
+        node_labels:
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 63
+        node_taints:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/NodeTaint"
+
+    CreateClusterRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - name
+        - vpc_id
+        - default_subnet_id
+        - initial_node_pool
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{1,62}$"
+        description:
+          type: string
+          maxLength: 512
+        kubernetes_version:
+          type: string
+          minLength: 3
+          maxLength: 32
+        control_plane_tier:
+          $ref: "#/components/schemas/ControlPlaneTier"
+        vpc_id:
+          $ref: "#/components/schemas/VpcId"
+        default_subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+        cluster_security_group_id:
+          $ref: "#/components/schemas/SecurityGroupId"
+        pod_cidr:
+          type: string
+          maxLength: 64
+        service_cidr:
+          type: string
+          maxLength: 64
+        cni_type:
+          $ref: "#/components/schemas/CniType"
+        api_server_public_access:
+          type: boolean
+          default: true
+        api_server_allowed_cidrs:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 64
+        api_server_private_access:
+          type: boolean
+          default: true
+          description: Provisions a dedicated VPC Private Endpoint (Compute VirtualIP + isolated L4 pass-through proxy) inside the cluster VPC. At least one of public or private access must be enabled.
+        api_server_private_subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 128
+        initial_node_pool:
+          $ref: "#/components/schemas/InitialNodePoolInput"
+
+    UpdateClusterRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+          maxLength: 512
+        api_server_public_access:
+          type: boolean
+        api_server_allowed_cidrs:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 64
+        api_server_private_access:
+          type: boolean
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 128
+
+    UpgradeClusterRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - target_kubernetes_version
+      properties:
+        target_kubernetes_version:
+          type: string
+          minLength: 3
+          maxLength: 32
+
+    ClusterResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - region_id
+        - name
+        - description
+        - kubernetes_version
+        - control_plane_tier
+        - vpc_id
+        - default_subnet_id
+        - cluster_security_group_id
+        - pod_cidr
+        - service_cidr
+        - cni_type
+        - api_server_endpoint
+        - api_server_public_access
+        - api_server_allowed_cidrs
+        - api_server_private_access
+        - credential_generation
+        - status
+        - status_message
+        - access_state
+        - node_count
+        - ready_node_count
+        - labels
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/ClusterId"
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        name:
+          type: string
+        description:
+          type: string
+        kubernetes_version:
+          type: string
+        control_plane_tier:
+          $ref: "#/components/schemas/ControlPlaneTier"
+        vpc_id:
+          $ref: "#/components/schemas/VpcId"
+        default_subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+        cluster_security_group_id:
+          $ref: "#/components/schemas/SecurityGroupId"
+        pod_cidr:
+          type: string
+        service_cidr:
+          type: string
+        cni_type:
+          $ref: "#/components/schemas/CniType"
+        api_server_endpoint:
+          type: string
+        api_server_public_access:
+          type: boolean
+        api_server_allowed_cidrs:
+          type: array
+          items:
+            type: string
+        api_server_private_access:
+          type: boolean
+        api_server_private_subnet_id:
+          type:
+            - string
+            - "null"
+        api_server_private_ip:
+          type:
+            - string
+            - "null"
+        api_server_private_endpoint:
+          type:
+            - string
+            - "null"
+        ca_cert_pem:
+          type:
+            - string
+            - "null"
+        oidc_issuer_url:
+          type:
+            - string
+            - "null"
+        credential_generation:
+          type: integer
+          format: int64
+        status:
+          $ref: "#/components/schemas/ClusterStatus"
+        status_message:
+          type: string
+        access_state:
+          $ref: "#/components/schemas/AccessState"
+        node_count:
+          type: integer
+          format: int64
+        ready_node_count:
+          type: integer
+          format: int64
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ClusterListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    KubeconfigResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - kubeconfig_yaml
+        - access_type
+        - expires_at
+        - credential_generation
+      properties:
+        kubeconfig_yaml:
+          type: string
+        access_type:
+          $ref: "#/components/schemas/ApiServerAccessType"
+        expires_at:
+          type: string
+          format: date-time
+        credential_generation:
+          type: integer
+          format: int64
+        effective_role:
+          $ref: "#/components/schemas/ClusterAccessRole"
+        principal_subject:
+          type: string
+        allowed_namespaces:
+          type: array
+          items:
+            type: string
+
+    CreateNodePoolRequestBody:
+      allOf:
+        - $ref: "#/components/schemas/InitialNodePoolInput"
+
+    UpdateNodePoolRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        provisioning_mode:
+          $ref: "#/components/schemas/ProvisioningMode"
+        min_count:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 200
+        max_count:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 500
+        auto_repair:
+          type: boolean
+        node_labels:
+          type: object
+          additionalProperties:
+            type: string
+            maxLength: 63
+        node_taints:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/NodeTaint"
+
+    ScaleNodePoolRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - desired_count
+      properties:
+        desired_count:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 500
+
+    UpgradeNodePoolRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        max_surge:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 10
+          default: 1
+        drain_timeout_seconds:
+          type: integer
+          format: int64
+          minimum: 30
+          maximum: 3600
+          default: 300
+
+    NodePoolResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - cluster_id
+        - name
+        - provisioning_mode
+        - availability_zone_id
+        - subnet_id
+        - security_group_ids
+        - node_spec_id
+        - kubernetes_version
+        - egress_mode
+        - desired_count
+        - current_count
+        - ready_count
+        - min_count
+        - max_count
+        - auto_repair
+        - node_labels
+        - node_taints
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/NodePoolId"
+        cluster_id:
+          $ref: "#/components/schemas/ClusterId"
+        name:
+          type: string
+        provisioning_mode:
+          $ref: "#/components/schemas/ProvisioningMode"
+        availability_zone_id:
+          $ref: "#/components/schemas/AvailabilityZoneId"
+        subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+        security_group_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecurityGroupId"
+        node_spec_id:
+          $ref: "#/components/schemas/NodeSpecId"
+        boot_disk_volume_type_id:
+          type:
+            - string
+            - "null"
+          pattern: ^voltype_[0-9a-hjkmnp-tv-z]{26}$
+        boot_disk_size_gib:
+          type:
+            - integer
+            - "null"
+          format: int64
+        allowed_node_spec_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeSpecId"
+        kubernetes_version:
+          type: string
+        egress_mode:
+          $ref: "#/components/schemas/EgressMode"
+        desired_count:
+          type: integer
+          format: int64
+        current_count:
+          type: integer
+          format: int64
+        ready_count:
+          type: integer
+          format: int64
+        min_count:
+          type: integer
+          format: int64
+        max_count:
+          type: integer
+          format: int64
+        auto_repair:
+          type: boolean
+        node_labels:
+          type: object
+          additionalProperties:
+            type: string
+        node_taints:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeTaint"
+        status:
+          $ref: "#/components/schemas/NodePoolStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    NodePoolListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodePoolResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    DrainNodeRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        timeout_seconds:
+          type: integer
+          format: int64
+          minimum: 30
+          maximum: 3600
+          default: 300
+        force:
+          type: boolean
+          default: false
+
+    NodeResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - cluster_id
+        - node_pool_id
+        - kubernetes_node_name
+        - availability_zone_id
+        - node_spec_id
+        - kubernetes_version
+        - status
+        - unschedulable
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/NodeId"
+        cluster_id:
+          $ref: "#/components/schemas/ClusterId"
+        node_pool_id:
+          $ref: "#/components/schemas/NodePoolId"
+        kubernetes_node_name:
+          type: string
+        availability_zone_id:
+          $ref: "#/components/schemas/AvailabilityZoneId"
+        node_spec_id:
+          $ref: "#/components/schemas/NodeSpecId"
+        boot_disk_size_gib:
+          type:
+            - integer
+            - "null"
+          format: int64
+        vpc_ip:
+          type:
+            - string
+            - "null"
+        pod_cidr:
+          type:
+            - string
+            - "null"
+          description: Delegated per-node Pod CIDR (e.g. 10.244.0.0/26) when cluster uses VPC-native Pod IP routing (cilium_eni).
+        kubernetes_version:
+          type: string
+        status:
+          $ref: "#/components/schemas/NodeStatus"
+        unschedulable:
+          type: boolean
+        last_ready_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    NodeListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    AddonResource:
+      type: object
+      additionalProperties: false
+      required:
+        - addon_type
+        - version
+        - enabled
+        - managed
+        - status
+        - config
+        - updated_at
+      properties:
+        addon_type:
+          $ref: "#/components/schemas/AddonType"
+        version:
+          type: string
+        enabled:
+          type: boolean
+        managed:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/AddonStatus"
+        config:
+          type: object
+          additionalProperties: true
+        updated_at:
+          type: string
+          format: date-time
+
+    AddonListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AddonResource"
+
+    UpdateAddonRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        config:
+          type: object
+          additionalProperties: true
+
+    ClusterVolumeResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - cluster_id
+        - availability_zone_id
+        - volume_type_id
+        - csi_volume_name
+        - size_gib
+        - status
+        - created_at
+      properties:
+        id:
+          $ref: "#/components/schemas/ClusterVolumeId"
+        cluster_id:
+          $ref: "#/components/schemas/ClusterId"
+        availability_zone_id:
+          $ref: "#/components/schemas/AvailabilityZoneId"
+        volume_type_id:
+          type: string
+          pattern: "^voltype_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        csi_volume_name:
+          type: string
+        pvc_namespace:
+          type:
+            - string
+            - "null"
+        pvc_name:
+          type:
+            - string
+            - "null"
+        size_gib:
+          type: integer
+          format: int64
+        attached_node_id:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/ClusterVolumeStatus"
+        created_at:
+          type: string
+          format: date-time
+
+    ClusterVolumeListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterVolumeResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    ClusterVolumeSnapshotResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - cluster_id
+        - source_cluster_volume_id
+        - csi_snapshot_name
+        - size_gib
+        - status
+        - created_at
+      properties:
+        id:
+          $ref: "#/components/schemas/ClusterVolumeSnapshotId"
+        cluster_id:
+          $ref: "#/components/schemas/ClusterId"
+        source_cluster_volume_id:
+          $ref: "#/components/schemas/ClusterVolumeId"
+        csi_snapshot_name:
+          type: string
+        snapshot_namespace:
+          type:
+            - string
+            - "null"
+        snapshot_name:
+          type:
+            - string
+            - "null"
+        size_gib:
+          type: integer
+          format: int64
+        status:
+          $ref: "#/components/schemas/ClusterVolumeSnapshotStatus"
+        created_at:
+          type: string
+          format: date-time
+
+    ClusterVolumeSnapshotListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterVolumeSnapshotResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    CreateWorkloadIdentityRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - namespace
+        - service_account_name
+        - iam_service_account_id
+      properties:
+        namespace:
+          type: string
+          minLength: 1
+          maxLength: 63
+        service_account_name:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Kubernetes ServiceAccount name or "*" for all ServiceAccounts in the namespace.
+        iam_service_account_id:
+          type: string
+          format: uuid
+        description:
+          type: string
+          maxLength: 500
+
+    WorkloadIdentityBindingResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - provider_id
+        - iam_service_account_id
+        - subject
+        - description
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        iam_service_account_id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+        namespace:
+          type: string
+        service_account_name:
+          type: string
+        description:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    WorkloadIdentityListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - oidc_issuer_url
+        - items
+      properties:
+        oidc_issuer_url:
+          type:
+            - string
+            - "null"
+        provider_id:
+          type:
+            - string
+            - "null"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkloadIdentityBindingResource"
+
+    ClusterEventResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - cluster_id
+        - resource_type
+        - resource_id
+        - event_type
+        - severity
+        - message
+        - created_at
+      properties:
+        id:
+          $ref: "#/components/schemas/ClusterEventId"
+        cluster_id:
+          $ref: "#/components/schemas/ClusterId"
+        resource_type:
+          type: string
+          enum:
+            - cluster
+            - node_pool
+            - node
+            - endpoint_proxy
+            - addon
+            - volume
+        resource_id:
+          type: string
+        event_type:
+          type: string
+        severity:
+          type: string
+          enum:
+            - info
+            - warning
+            - error
+        message:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ClusterEventListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterEventResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+
+    ClusterAccessEntryResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - cluster_id
+        - principal_type
+        - principal_id
+        - access_role
+        - namespaces
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/AccessEntryId"
+        cluster_id:
+          $ref: "#/components/schemas/ClusterId"
+        principal_type:
+          $ref: "#/components/schemas/AccessPrincipalType"
+        principal_id:
+          type: string
+          format: uuid
+        principal_name:
+          type: string
+        access_role:
+          $ref: "#/components/schemas/ClusterAccessRole"
+        namespaces:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateAccessEntryRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - principal_type
+        - principal_id
+        - access_role
+      properties:
+        principal_type:
+          $ref: "#/components/schemas/AccessPrincipalType"
+        principal_id:
+          type: string
+          format: uuid
+        principal_name:
+          type: string
+          maxLength: 255
+        access_role:
+          $ref: "#/components/schemas/ClusterAccessRole"
+        namespaces:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            pattern: "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+
+    UpdateAccessEntryRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        principal_name:
+          type: string
+          maxLength: 255
+        access_role:
+          $ref: "#/components/schemas/ClusterAccessRole"
+        namespaces:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            pattern: "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+
+    AccessEntryListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClusterAccessEntryResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"

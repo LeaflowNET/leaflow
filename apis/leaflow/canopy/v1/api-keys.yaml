@@ -36,6 +36,8 @@ paths:
         Supply it wherever a value such as `OPENAI_API_KEY` is expected. The forwarding endpoints accept the OpenAI, Anthropic and Gemini request formats alike.
 
         `model_aliases` is refused with 400 `API_KEY_MODEL_ALIASES_TOO_MANY` beyond 10 entries, 400 `API_KEY_MODEL_ALIAS_INVALID` for an empty, overlong or self-referencing entry, 422 `API_KEY_MODEL_ALIAS_TARGET_UNKNOWN` for a model that does not exist, and 400 `API_KEY_MODEL_ALIAS_TARGET_NOT_ALLOWED` for a model missing from `allowed_models` while `restrict_models` is true.
+
+        When `budget` specifies one or more limits, it is refused with 400 `API_KEY_BUDGET_INVALID` for invalid amounts or timezones and 412 `API_KEY_BUDGET_NOT_AVAILABLE` when the project has no active billing currency.
       operationId: create-api-key
       tags:
         - APIKey
@@ -102,6 +104,70 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/UpdateAPIKeyRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/keys/{keyId}/budget:
+    put:
+      summary: Set or clear an API key's spending budget
+      description: |-
+        Replaces the key's spending budget declaratively. All three limits (`daily`, `monthly`, `total`) are orthogonal and enforced simultaneously in the project's billing currency; omitted or null dimensions have no cap. Sending all three limits as null (or omitting them) removes the spending budget altogether (`budget: null`).
+
+        A limit of `"0"` is valid and immediately blocks billable inference. Updating or clearing limits preserves spend already accumulated in the current daily, monthly and total windows; use `reset-api-key-budget` to reset cumulative total spend to zero.
+
+        If the project's billing currency changed after the budget was configured (`currency_mismatch: true`), calling this endpoint re-binds the budget to the project's current billing currency.
+
+        Refused with 400 `API_KEY_BUDGET_INVALID` for invalid amounts, more than 6 fractional digits, unknown timezones or supplying `timezone` without any limit, 422 `API_KEY_REVOKED` for a revoked key, and 412 `API_KEY_BUDGET_NOT_AVAILABLE` when the project has no active billing currency.
+      operationId: update-api-key-budget
+      tags:
+        - APIKey
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/APIKeyBudgetInput"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/keys/{keyId}/budget:reset:
+    post:
+      summary: Reset an API key's cumulative total budget spend
+      description: |-
+        Resets the key's cumulative `total` budget counter to zero and updates `budget.total.reset_at` to the current UTC time.
+
+        Daily and monthly spend counters are unaffected; they reset automatically at midnight and the start of each calendar month in the key's configured `timezone`.
+
+        Refused with 400 `API_KEY_BUDGET_INVALID` when the key has no spending budget configured, and 422 `API_KEY_REVOKED` for a revoked key.
+      operationId: reset-api-key-budget
+      tags:
+        - APIKey
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: OK
@@ -320,6 +386,11 @@ components:
             True indicates that the key was disabled because its project is suspended, and that the project
             has to be restored before the key can be used again
           type: boolean
+        budget:
+          description: Configured spending budget and live usage snapshot, or null when the key has no spending limits
+          anyOf:
+            - $ref: "#/components/schemas/APIKeyBudget"
+            - type: "null"
       required:
         - id
         - name
@@ -372,6 +443,11 @@ components:
           type: boolean
         model_aliases:
           $ref: "#/components/schemas/ModelAliases"
+        budget:
+          description: Optional spending limits to attach to the new API key. Omitted or null creates an unlimited key
+          anyOf:
+            - $ref: "#/components/schemas/APIKeyBudgetInput"
+            - type: "null"
       required:
         - name
       additionalProperties: false
@@ -432,6 +508,11 @@ components:
             True indicates that the key was disabled because its project is suspended, and that the project
             has to be restored before the key can be used again
           type: boolean
+        budget:
+          description: Configured spending budget and live usage snapshot, or null when the key has no spending limits
+          anyOf:
+            - $ref: "#/components/schemas/APIKeyBudget"
+            - type: "null"
       required:
         - secret
         - id
@@ -477,6 +558,137 @@ components:
             - "null"
         model_aliases:
           $ref: "#/components/schemas/ModelAliases"
+      additionalProperties: false
+    APIKeyBudgetInput:
+      description: |-
+        Declarative spending limits for an API key, denominated in the project's billing currency. All three limits are orthogonal and enforced simultaneously; omitted or null limits are unlimited. Sending all three limits as null (or omitting them) removes the spending budget.
+      type: object
+      properties:
+        daily:
+          description: Maximum spend per calendar day in `timezone`, as a non-negative decimal string with up to 6 fractional digits. Null or omitted means no daily limit.
+          type:
+            - string
+            - "null"
+          maxLength: 32
+          pattern: ^(0|[1-9]\d*)(\.\d{1,6})?$
+        monthly:
+          description: Maximum spend per calendar month in `timezone`, as a non-negative decimal string with up to 6 fractional digits. Null or omitted means no monthly limit.
+          type:
+            - string
+            - "null"
+          maxLength: 32
+          pattern: ^(0|[1-9]\d*)(\.\d{1,6})?$
+        total:
+          description: Cumulative lifetime spend cap until manually reset via `reset-api-key-budget`, as a non-negative decimal string with up to 6 fractional digits. Null or omitted means no cumulative limit.
+          type:
+            - string
+            - "null"
+          maxLength: 32
+          pattern: ^(0|[1-9]\d*)(\.\d{1,6})?$
+        timezone:
+          description: IANA timezone name (such as `UTC` or `Asia/Shanghai`) defining daily and monthly window boundaries. Defaults to `UTC` when omitted or null while at least one limit is set.
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 64
+      additionalProperties: false
+    APIKeyPeriodicBudget:
+      description: Live spend state for a periodic (daily or monthly) API key budget window.
+      type: object
+      properties:
+        limit:
+          description: Configured spend limit for this window, or null when no cap is set on this dimension.
+          type:
+            - string
+            - "null"
+        spent:
+          description: Settled spend accumulated in this window so far.
+          type: string
+        reserved:
+          description: Spend currently held by in-flight requests, or null when live reservation data is temporarily unavailable.
+          type:
+            - string
+            - "null"
+        remaining:
+          description: Remaining available spend (`max(0, limit - spent - reserved)`), or null when `limit` is null or live reservation data is temporarily unavailable.
+          type:
+            - string
+            - "null"
+        reset_at:
+          description: Next UTC time when this periodic window automatically resets.
+          type: string
+          format: date-time
+      required:
+        - limit
+        - spent
+        - reserved
+        - remaining
+        - reset_at
+      additionalProperties: false
+    APIKeyTotalBudget:
+      description: Live spend state for the cumulative (total) API key budget window.
+      type: object
+      properties:
+        limit:
+          description: Configured cumulative spend limit, or null when no total cap is set.
+          type:
+            - string
+            - "null"
+        spent:
+          description: Settled spend accumulated since the key's budget was created or last manually reset.
+          type: string
+        reserved:
+          description: Spend currently held by in-flight requests, or null when live reservation data is temporarily unavailable.
+          type:
+            - string
+            - "null"
+        remaining:
+          description: Remaining available spend (`max(0, limit - spent - reserved)`), or null when `limit` is null or live reservation data is temporarily unavailable.
+          type:
+            - string
+            - "null"
+        reset_at:
+          description: UTC time of the most recent manual reset via `reset-api-key-budget`, or null if never reset.
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - limit
+        - spent
+        - reserved
+        - remaining
+        - reset_at
+      additionalProperties: false
+    APIKeyBudget:
+      description: Active spending budget policy and live spend snapshot for an API key.
+      type: object
+      properties:
+        currency:
+          description: Three-letter ISO 4217 currency code in which the budget limits and spend amounts are denominated.
+          type: string
+          minLength: 3
+          maxLength: 3
+        currency_mismatch:
+          description: True when the key's budget currency no longer matches the project's current billing currency. While true, billable inference with this key is rejected until the budget is reconfigured via `update-api-key-budget`.
+          type: boolean
+        timezone:
+          description: IANA timezone name used for daily and monthly reset boundaries.
+          type: string
+        daily:
+          $ref: "#/components/schemas/APIKeyPeriodicBudget"
+        monthly:
+          $ref: "#/components/schemas/APIKeyPeriodicBudget"
+        total:
+          $ref: "#/components/schemas/APIKeyTotalBudget"
+      required:
+        - currency
+        - currency_mismatch
+        - timezone
+        - daily
+        - monthly
+        - total
       additionalProperties: false
     APIKeyList:
       type: object

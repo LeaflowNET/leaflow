@@ -1,0 +1,1563 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Affiliate API
+  version: 1.0.0
+  description:
+    Apply to promote Leaflow, accept invitations, track attributed earnings and request payouts.
+    Account access tokens identify the caller. Dates are UTC and monetary amounts are decimal strings.
+servers:
+  - url: https://affiliate.leaflow.cloud
+    description: Account affiliate portal
+security:
+  - AccessToken: []
+paths:
+  /api/v1/affiliate:
+    get:
+      summary: Get my promotion status and balances
+      operationId: get-affiliate
+      tags:
+        - Affiliate
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/applications:
+    post:
+      summary: Apply to promote Leaflow
+      operationId: create-application
+      tags:
+        - Application
+      description:
+        Submit one pending application at a time. Approval assigns a program version. Use the separate
+        activation endpoint only when a self-service offer is displayed.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplicationInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/affiliate:activate:
+    post:
+      summary: Join the offered self-service promotion program
+      operationId: activate-affiliate
+      tags:
+        - Affiliate
+      description:
+        Requires an active self-service offer and sufficient verified customer spending in its currency.
+        A pending application or an existing enrollment prevents activation. Creates the promoter profile
+        and the first invitation code together.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Activation"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/affiliate:acceptTerms:
+    post:
+      summary: Accept the current payout terms
+      operationId: accept-affiliate-terms
+      tags:
+        - Affiliate
+      description: The version must match the required terms version presented to the caller.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TermsAcceptance"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/invite-codes:
+    get:
+      summary: List my invitation codes
+      operationId: list-invite-codes
+      tags:
+        - InviteCode
+      description: Filters apply before paging. Newest first, with ID as the tie breaker.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/CodeStatus"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteCodeList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create an invitation code
+      operationId: create-invite-code
+      tags:
+        - InviteCode
+      description: Only active promoters can create codes. The service generates the code value.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeCreate"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteCode"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/invite-codes/{inviteCodeId}:
+    patch:
+      summary: Update my invitation code
+      operationId: update-invite-code
+      tags:
+        - InviteCode
+      description:
+        Disabling a code stops new bindings while preserving existing referrals. Codes disabled by an
+        operator cannot be re-enabled by the owner (returns 403 AFFILIATE_CODE_LOCKED).
+      parameters:
+        - $ref: "#/components/parameters/InviteCodeId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeUpdate"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteCode"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/invite-codes/{code}:preview:
+    get:
+      summary: Preview an invitation
+      operationId: preview-invite-code
+      tags:
+        - Attribution
+      description:
+        Shows the welcome offer without binding the invitation or revealing the promoter. Unavailable
+        codes return AFFILIATE_INVITATION_UNAVAILABLE.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Code"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invitation"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/attribution:
+    get:
+      summary: Get my invitation eligibility and welcome reward
+      operationId: get-attribution
+      tags:
+        - Attribution
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attribution"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/attribution:bind:
+    post:
+      summary: Confirm an invitation
+      operationId: bind-invite-code
+      tags:
+        - Attribution
+      description:
+        Requires an active personal account with verified email and no prior issued non-void invoices
+        across any owned billing account. Binding is permanent. An optional owned billing account can
+        immediately receive a first-purchase coupon. Ineligible accounts receive
+        AFFILIATE_INVITATION_UNAVAILABLE.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Binding"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attribution"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/attribution/reward:claim:
+    post:
+      summary: Choose my welcome reward billing account
+      operationId: claim-reward
+      tags:
+        - Attribution
+      description:
+        Choose one active billing account you own in the offer currency. A first-purchase coupon is
+        issued immediately if no non-void invoice has been issued on any owned account. A credit award
+        requires qualifying spend and completion of the review period. The destination cannot be changed.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Claim"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attribution"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/referrals:
+    get:
+      summary: List my referrals
+      operationId: list-referrals
+      tags:
+        - Referral
+      description: Filters apply before paging. Newest first, with ID as the tie breaker.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: invite_code_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/AttributionStatus"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReferralList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/commission-entries:
+    get:
+      summary: List my commission ledger entries
+      operationId: list-commission-entries
+      tags:
+        - Commission
+      description: Filters apply before paging. Newest first, with ID as the tie breaker.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: currency
+          in: query
+          schema:
+            $ref: "#/components/schemas/Currency"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/EntryStatus"
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/EntryType"
+        - name: referral_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntryList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/payout-methods:
+    get:
+      summary: List my payout methods
+      operationId: list-payout-methods
+      tags:
+        - PayoutMethod
+      description: Filters apply before paging. Newest first, with ID as the tie breaker.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MethodList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Register a payout method
+      operationId: create-payout-method
+      tags:
+        - PayoutMethod
+      description:
+        Registers a write-only payout destination. Holder names matching the verified identity enter the
+        cooling period immediately. When a verified identity lacks a recorded Latin name for a cross-border
+        Latin-script payout rail, the method enters pending_name_review for one-time operator verification
+        before starting its cooling period.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MethodCreate"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Method"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/payout-methods/{methodId}:
+    delete:
+      summary: Archive a payout method
+      operationId: archive-payout-method
+      tags:
+        - PayoutMethod
+      description: Archival prevents future payouts. It never redirects an existing payout.
+      parameters:
+        - $ref: "#/components/parameters/MethodId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/payouts:preview:
+    post:
+      summary: Preview a credit redemption or cash payout
+      operationId: preview-payout
+      tags:
+        - Payout
+      description:
+        Calculates fees or credit multipliers and issues a short-lived single-use quote. Quotes do not
+        reserve wallet funds. Cash previews require verified identity, current terms and an active payout
+        method in the same currency. Credit previews require an active billing account you own in the same
+        currency.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuoteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quote"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/payouts:
+    get:
+      summary: List my payouts
+      operationId: list-payouts
+      tags:
+        - Payout
+      description: Filters apply before paging. Newest first, with ID as the tie breaker.
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+        - name: currency
+          in: query
+          schema:
+            $ref: "#/components/schemas/Currency"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/PayoutStatus"
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/PayoutType"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayoutList"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Request a credit redemption or cash payout
+      operationId: create-payout
+      tags:
+        - Payout
+      description:
+        Consumes a matching unexpired quote once and atomically reserves wallet funds. Eligibility,
+        identity status, active holds and balance are rechecked before reservation. AFFILIATE_QUOTE_EXPIRED
+        requires a new preview.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayoutRequest"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/payouts/{payoutId}:
+    get:
+      summary: Get my payout
+      operationId: get-payout
+      tags:
+        - Payout
+      parameters:
+        - $ref: "#/components/parameters/PayoutId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    AccessToken:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/AccessToken
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description:
+        Generate a fresh UUID for each intent. Retries by the same caller with the same operation,
+        target and payload return the original result. Reuse for different input returns
+        AFFILIATE_IDEMPOTENCY_CONFLICT.
+      schema:
+        type: string
+        format: uuid
+    InviteCodeId:
+      name: inviteCodeId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Code:
+      name: code
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/InviteCodeValue"
+    MethodId:
+      name: methodId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PayoutId:
+      name: payoutId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Money:
+      $ref: ../../type/v1/money.yaml#/components/schemas/Money
+    Currency:
+      type: string
+      pattern: ^[A-Z]{3}$
+    InviteCodeValue:
+      type: string
+      pattern: ^[A-Z0-9][A-Z0-9_-]{3,23}$
+    ApplicationStatus:
+      type: string
+      enum:
+        - submitted
+        - approved
+        - rejected
+    AffiliateStatus:
+      type: string
+      enum:
+        - active
+        - suspended
+        - banned
+    CodeStatus:
+      type: string
+      enum:
+        - active
+        - disabled
+    CodeDisabledBy:
+      type: string
+      enum:
+        - none
+        - owner
+        - operator
+    AttributionStatus:
+      type: string
+      enum:
+        - active
+        - expired
+        - revoked
+    RewardStatus:
+      type: string
+      enum:
+        - pending_account
+        - pending_spend
+        - cooling
+        - issuing
+        - issued
+        - voided
+        - unavailable
+    EntryType:
+      type: string
+      enum:
+        - earning
+        - clawback
+        - payout_debit
+        - payout_refund
+        - adjustment
+    EntryStatus:
+      type: string
+      enum:
+        - pending
+        - held
+        - available
+        - voided
+    PayoutType:
+      type: string
+      enum:
+        - credit_grant
+        - cash
+    PayoutStatus:
+      type: string
+      enum:
+        - requested
+        - approved
+        - processing
+        - paid
+        - failed
+        - rejected
+    PayoutChannel:
+      type: string
+      enum:
+        - hk_fps
+        - wise_bank
+        - payoneer
+        - airwallex_bank
+        - corp_wire
+    FpsProxyType:
+      type: string
+      enum:
+        - fps_id
+        - email
+        - phone
+    MethodStatus:
+      type: string
+      enum:
+        - pending_name_review
+        - cooling
+        - active
+        - rejected
+        - archived
+    OrderType:
+      type: string
+      enum:
+        - new
+        - renew
+        - modify
+        - usage
+        - any
+    Source:
+      type: string
+      enum:
+        - creator
+        - open_source
+        - agency
+        - community
+        - other
+    CreditOptionType:
+      type: string
+      enum:
+        - infra_bonus
+        - general_standard
+      description:
+        Infrastructure credit applies only to the listed infrastructure products. Standard credit
+        converts one for one and excludes membership.
+    CouponOffer:
+      type: object
+      properties:
+        currency:
+          $ref: "#/components/schemas/Currency"
+        percent_off:
+          type: string
+          description: Percentage points. For example, 25 reduces the qualifying price by one quarter.
+        max_discount:
+          $ref: "#/components/schemas/Money"
+        minimum_purchase:
+          $ref: "#/components/schemas/Money"
+        valid_days:
+          type: integer
+          format: int64
+          minimum: 1
+        products:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        valid_until:
+          type: string
+          format: date-time
+      required:
+        - currency
+        - percent_off
+        - max_discount
+        - valid_days
+        - products
+      additionalProperties: false
+    CreditRewardOffer:
+      type: object
+      properties:
+        currency:
+          $ref: "#/components/schemas/Currency"
+        minimum_spend:
+          $ref: "#/components/schemas/Money"
+        amount:
+          $ref: "#/components/schemas/Money"
+        delay_days:
+          type: integer
+          format: int64
+          minimum: 0
+        valid_days:
+          type: integer
+          format: int64
+          minimum: 1
+        products:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+      required:
+        - currency
+        - minimum_spend
+        - amount
+        - delay_days
+        - valid_days
+        - products
+      additionalProperties: false
+    RewardOffer:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+            - none
+            - credit_on_first_spend
+            - coupon_on_bind
+        coupon:
+          $ref: "#/components/schemas/CouponOffer"
+        credit:
+          $ref: "#/components/schemas/CreditRewardOffer"
+      description:
+        A coupon reduces the price of the first eligible new purchase up to max_discount. A spend reward
+        requires minimum_spend of customer funds after discounts, followed by a review period. These offers
+        are mutually exclusive.
+      required:
+        - type
+      additionalProperties: false
+    Rate:
+      type: object
+      properties:
+        product_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        plan_id:
+          type: string
+          format: uuid
+        order_type:
+          $ref: "#/components/schemas/OrderType"
+        rate:
+          type: string
+          pattern: ^(0(\.[0-9]{1,8})?|1(\.0{1,8})?)$
+          description: Decimal fraction from 0 to 1.
+      description:
+        Plan-specific rules take precedence over product rules. Within the same scope, an exact order
+        type wins over any. Unmatched purchases earn nothing.
+      required:
+        - product_id
+        - order_type
+        - rate
+      additionalProperties: false
+    CashChannel:
+      type: object
+      properties:
+        channel:
+          $ref: "#/components/schemas/PayoutChannel"
+        minimum:
+          $ref: "#/components/schemas/Money"
+        fixed_fee:
+          $ref: "#/components/schemas/Money"
+        waive_fee_at:
+          $ref: "#/components/schemas/Money"
+      required:
+        - channel
+        - minimum
+        - fixed_fee
+      additionalProperties: false
+    CreditOption:
+      type: object
+      properties:
+        type:
+          $ref: "#/components/schemas/CreditOptionType"
+        minimum:
+          $ref: "#/components/schemas/Money"
+        multiplier:
+          type: string
+          pattern: ^(1(\.[0-9]{1,8})?|2(\.0{1,8})?)$
+        valid_days:
+          type: integer
+          format: int64
+          minimum: 1
+        products:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          minItems: 1
+      description: Active credit redemption options for this currency.
+      required:
+        - type
+        - minimum
+        - multiplier
+        - valid_days
+        - products
+      additionalProperties: false
+    ProgramTerms:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        currency:
+          $ref: "#/components/schemas/Currency"
+        attribution_days:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 3650
+        holding_days:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 730
+        rates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rate"
+          minItems: 1
+          maxItems: 200
+        max_per_referral:
+          $ref: "#/components/schemas/Money"
+        cash_enabled:
+          type: boolean
+        credit_enabled:
+          type: boolean
+        cash_channels:
+          type: array
+          items:
+            $ref: "#/components/schemas/CashChannel"
+        reward:
+          $ref: "#/components/schemas/RewardOffer"
+        credit_options:
+          type: array
+          items:
+            $ref: "#/components/schemas/CreditOption"
+      description:
+        Rates apply to eligible net spend before tax. Operational cash channels and credit options reflect
+        the active payout policy for the program currency.
+      required:
+        - name
+        - currency
+        - attribution_days
+        - holding_days
+        - rates
+        - max_per_referral
+        - cash_enabled
+        - credit_enabled
+        - reward
+      additionalProperties: false
+    Wallet:
+      type: object
+      properties:
+        currency:
+          $ref: "#/components/schemas/Currency"
+        pending:
+          $ref: "#/components/schemas/Money"
+        held:
+          $ref: "#/components/schemas/Money"
+        available:
+          $ref: "#/components/schemas/Money"
+        lifetime_net_earnings:
+          $ref: "#/components/schemas/Money"
+      description:
+        Available may be negative after a refund or dispute clawback. Pending and held funds cannot be
+        spent. Amounts reserved for a payout have already been debited.
+      required:
+        - currency
+        - pending
+        - held
+        - available
+        - lifetime_net_earnings
+      additionalProperties: false
+    ApplicationInput:
+      type: object
+      properties:
+        source:
+          $ref: "#/components/schemas/Source"
+        channel_url:
+          type: string
+          minLength: 9
+          maxLength: 2048
+          pattern: ^https://[^\s]+$
+        promotion_plan:
+          type: string
+          minLength: 10
+          maxLength: 2000
+      description: Use a public page that demonstrates the channel. Do not include credentials or customer details.
+      required:
+        - source
+        - channel_url
+        - promotion_plan
+      additionalProperties: false
+    Application:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ApplicationStatus"
+        details:
+          $ref: "#/components/schemas/ApplicationInput"
+        submitted_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+        public_message:
+          type: string
+          minLength: 1
+          maxLength: 512
+      required:
+        - id
+        - status
+        - details
+        - submitted_at
+      additionalProperties: false
+    Activation:
+      type: object
+      properties:
+        program_id:
+          type: string
+          format: uuid
+      description:
+        Confirm the program version shown in the current self-service offer. A change requires a fresh
+        review of terms.
+      required:
+        - program_id
+      additionalProperties: false
+    SelfServiceOffer:
+      type: object
+      properties:
+        program_id:
+          type: string
+          format: uuid
+        terms:
+          $ref: "#/components/schemas/ProgramTerms"
+        minimum_net_spend:
+          $ref: "#/components/schemas/Money"
+        eligible:
+          type: boolean
+      description: Only displayed when self-service is enabled. Eligibility is rechecked at activation.
+      required:
+        - program_id
+        - terms
+        - minimum_net_spend
+        - eligible
+      additionalProperties: false
+    Profile:
+      type: object
+      properties:
+        enrollment:
+          type: string
+          enum:
+            - closed
+            - eligible
+            - applied
+            - approved
+            - rejected
+        application:
+          $ref: "#/components/schemas/Application"
+        affiliate_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/AffiliateStatus"
+        terms:
+          $ref: "#/components/schemas/ProgramTerms"
+        wallets:
+          type: array
+          items:
+            $ref: "#/components/schemas/Wallet"
+        can_request_cash:
+          type: boolean
+        can_redeem_credit:
+          type: boolean
+        required_terms_version:
+          type: string
+          minLength: 1
+          maxLength: 100
+        accepted_terms_version:
+          type: string
+          minLength: 1
+          maxLength: 100
+        self_service:
+          $ref: "#/components/schemas/SelfServiceOffer"
+      required:
+        - enrollment
+        - wallets
+      additionalProperties: false
+    TermsAcceptance:
+      type: object
+      properties:
+        version:
+          type: string
+          minLength: 1
+          maxLength: 100
+      required:
+        - version
+      additionalProperties: false
+    InviteCode:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          $ref: "#/components/schemas/InviteCodeValue"
+        label:
+          type: string
+          minLength: 1
+          maxLength: 100
+        status:
+          $ref: "#/components/schemas/CodeStatus"
+        disabled_by:
+          $ref: "#/components/schemas/CodeDisabledBy"
+        can_enable:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - code
+        - label
+        - status
+        - disabled_by
+        - can_enable
+        - created_at
+      additionalProperties: false
+    CodeCreate:
+      type: object
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 100
+      required:
+        - label
+      additionalProperties: false
+    CodeUpdate:
+      type: object
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 100
+        status:
+          $ref: "#/components/schemas/CodeStatus"
+      description: Provide at least one change. The code itself is immutable.
+      additionalProperties: false
+      minProperties: 1
+    InviteCodeList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InviteCode"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    Invitation:
+      type: object
+      properties:
+        code:
+          $ref: "#/components/schemas/InviteCodeValue"
+        offer:
+          $ref: "#/components/schemas/RewardOffer"
+        bind_window_days:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+        - code
+        - offer
+        - bind_window_days
+      additionalProperties: false
+    Binding:
+      type: object
+      properties:
+        code:
+          $ref: "#/components/schemas/InviteCodeValue"
+        channel:
+          type: string
+          enum:
+            - manual
+            - link
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Only for a coupon offer. Omit to select the destination later.
+      description: The caller must confirm the code. Delivery channel is informational only.
+      required:
+        - code
+        - channel
+      additionalProperties: false
+    Attribution:
+      type: object
+      properties:
+        eligibility:
+          type: string
+          enum:
+            - eligible
+            - ineligible
+            - bound
+        bind_until:
+          type: string
+          format: date-time
+        code:
+          $ref: "#/components/schemas/InviteCodeValue"
+        status:
+          $ref: "#/components/schemas/AttributionStatus"
+        attributed_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        offer:
+          $ref: "#/components/schemas/RewardOffer"
+        reward_status:
+          $ref: "#/components/schemas/RewardStatus"
+        claim_until:
+          type: string
+          format: date-time
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+        unlock_at:
+          type: string
+          format: date-time
+        discount_id:
+          type: string
+          format: uuid
+        credit_grant_id:
+          type: string
+          format: uuid
+        reward_expires_at:
+          type: string
+          format: date-time
+      description: The account may bind once. An expired or revoked binding does not allow rebinding.
+      required:
+        - eligibility
+      additionalProperties: false
+    Claim:
+      type: object
+      properties:
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+        - billing_account_id
+      additionalProperties: false
+    Referral:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        invite_code_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/AttributionStatus"
+        attributed_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        conversion:
+          type: string
+          enum:
+            - bound
+            - qualified
+            - reversed
+      description: The ID is scoped to your referrals. No contact or billing identity is shared.
+      required:
+        - id
+        - invite_code_id
+        - status
+        - attributed_at
+        - conversion
+      additionalProperties: false
+    ReferralList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Referral"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    Entry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/EntryType"
+        status:
+          $ref: "#/components/schemas/EntryStatus"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        amount:
+          $ref: "#/components/schemas/Money"
+        created_at:
+          type: string
+          format: date-time
+        referral_id:
+          type: string
+          format: uuid
+        product_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        rate:
+          type: string
+          pattern: ^(0(\.[0-9]{1,8})?|1(\.0{1,8})?)$
+          description: Decimal fraction from 0 to 1.
+        parent_entry_id:
+          type: string
+          format: uuid
+        payout_id:
+          type: string
+          format: uuid
+        matures_at:
+          type: string
+          format: date-time
+      description:
+        Amounts are signed. Reversals reference their original earning. A payout reservation and
+        its release reference the same payout.
+      required:
+        - id
+        - type
+        - status
+        - currency
+        - amount
+        - created_at
+      additionalProperties: false
+    EntryList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Entry"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    Method:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/PayoutChannel"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        masked_account:
+          type: string
+          minLength: 1
+          maxLength: 100
+        status:
+          $ref: "#/components/schemas/MethodStatus"
+        cooling_until:
+          type: string
+          format: date-time
+        public_message:
+          type: string
+          minLength: 1
+          maxLength: 512
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - channel
+        - currency
+        - masked_account
+        - status
+        - created_at
+      additionalProperties: false
+    MethodCreate:
+      type: object
+      properties:
+        channel:
+          $ref: "#/components/schemas/PayoutChannel"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        holder_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          writeOnly: true
+          pattern: ^[^\r\n\x00]+$
+          description: Verified account holder name. At most 128 UTF-8 bytes after trimming.
+        account:
+          type: string
+          minLength: 1
+          maxLength: 200
+          writeOnly: true
+        fps_proxy_type:
+          $ref: "#/components/schemas/FpsProxyType"
+        bank_code:
+          type: string
+          minLength: 1
+          maxLength: 64
+          writeOnly: true
+        bank_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          writeOnly: true
+        bank_country:
+          type: string
+          pattern: ^[A-Z]{2}$
+        routing_number:
+          type: string
+          minLength: 1
+          maxLength: 64
+          writeOnly: true
+        swift_bic:
+          type: string
+          pattern: ^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$
+          writeOnly: true
+        iban:
+          type: string
+          minLength: 1
+          maxLength: 64
+          writeOnly: true
+        beneficiary_address:
+          type: string
+          minLength: 1
+          maxLength: 255
+          writeOnly: true
+      description:
+        Provide the routing details required by the selected payout rail. Use fps_proxy_type for hk_fps,
+        registered email/ID for payoneer, and bank/SWIFT/IBAN/routing fields for cross-border bank wires.
+        Submitted account details are write-only and encrypted at rest.
+      required:
+        - channel
+        - currency
+        - holder_name
+        - account
+      additionalProperties: false
+    MethodList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Method"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    QuoteRequest:
+      type: object
+      properties:
+        type:
+          $ref: "#/components/schemas/PayoutType"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        gross_amount:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,27})(\.[0-9]{1,10})?$
+          description:
+            Positive decimal amount in the currency stated alongside. The service rejects zero and
+            excess minor units.
+        payout_method_id:
+          type: string
+          format: uuid
+          description: Required when type is cash.
+        billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Required when type is credit_grant.
+        credit_option:
+          $ref: "#/components/schemas/CreditOptionType"
+          description: Required when type is credit_grant.
+      required:
+        - type
+        - currency
+        - gross_amount
+      additionalProperties: false
+    Quote:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/PayoutType"
+        expires_at:
+          type: string
+          format: date-time
+        currency:
+          $ref: "#/components/schemas/Currency"
+        gross_amount:
+          $ref: "#/components/schemas/Money"
+        fee_amount:
+          $ref: "#/components/schemas/Money"
+        net_amount:
+          $ref: "#/components/schemas/Money"
+        payout_method_id:
+          type: string
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/PayoutChannel"
+        masked_destination:
+          type: string
+          minLength: 1
+          maxLength: 100
+        target_billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+        credit_option:
+          $ref: "#/components/schemas/CreditOptionType"
+        credit_multiplier:
+          type: string
+        eligible_products:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        credit_valid_days:
+          type: integer
+          format: int64
+          minimum: 1
+      description:
+        A single-use quote bound to this caller, currency, amount and destination. Funds are reserved
+        only when submitted to create-payout.
+      required:
+        - id
+        - type
+        - expires_at
+        - currency
+        - gross_amount
+        - fee_amount
+        - net_amount
+      additionalProperties: false
+    PayoutRequest:
+      type: object
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+      required:
+        - quote_id
+      additionalProperties: false
+    Payout:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/PayoutType"
+        status:
+          $ref: "#/components/schemas/PayoutStatus"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        gross_amount:
+          $ref: "#/components/schemas/Money"
+        fee_amount:
+          $ref: "#/components/schemas/Money"
+        net_amount:
+          $ref: "#/components/schemas/Money"
+        created_at:
+          type: string
+          format: date-time
+        paid_at:
+          type: string
+          format: date-time
+        payout_method_id:
+          type: string
+          format: uuid
+        channel:
+          $ref: "#/components/schemas/PayoutChannel"
+        masked_destination:
+          type: string
+          minLength: 1
+          maxLength: 100
+        target_billing_account_id:
+          type: integer
+          format: int64
+          minimum: 1
+        credit_grant_id:
+          type: string
+          format: uuid
+        credit_option:
+          $ref: "#/components/schemas/CreditOptionType"
+        public_message:
+          type: string
+          minLength: 1
+          maxLength: 512
+      description:
+        A cash payout deducts the quoted fee. For credit, net amount is the grant value after applying
+        the multiplier. Processing includes transfers awaiting settlement confirmation.
+      required:
+        - id
+        - type
+        - status
+        - currency
+        - gross_amount
+        - fee_amount
+        - net_amount
+        - created_at
+      additionalProperties: false
+    PayoutList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Payout"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false

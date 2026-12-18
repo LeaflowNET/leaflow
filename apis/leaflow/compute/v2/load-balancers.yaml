@@ -1,0 +1,913 @@
+paths:
+  /api/v2/load-balancers:
+    get:
+      summary: List load balancers
+      description: Lists load balancers in this project.
+      operationId: list-load-balancers
+      tags:
+        - load-balancers
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only load balancers in this region.
+          explode: false
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/RegionId
+        - name: virtual_private_cloud_id
+          in: query
+          required: false
+          description: Only load balancers in this virtual private cloud.
+          explode: false
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        - name: subnet_id
+          in: query
+          required: false
+          description: Only load balancers in this subnet.
+          explode: false
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/SubnetId
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a load balancer
+      description: |-
+        Creates a Layer-4 network load balancer in a virtual private cloud subnet. It receives a private IPv4 virtual IP (`vip_address`) inside `subnet_id`.
+
+        To expose the load balancer to the public internet, associate an elastic IP with it through `associate-elastic-ip`. Multiple listeners on different protocol/port combinations can forward traffic from a single public elastic IP to multiple private backend instances and ports.
+      operationId: create-load-balancer
+      tags:
+        - load-balancers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLoadBalancerRequestBody"
+      responses:
+        "202":
+          description: The load balancer was accepted and is being created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancer"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}:
+    get:
+      summary: Retrieve a load balancer
+      operationId: get-load-balancer
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancer"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a load balancer
+      description: Changes descriptive fields (`name` and `description`) only. Refused while managed by another platform service (`LOAD_BALANCER_LEASED`).
+      operationId: update-load-balancer
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLoadBalancerRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancer"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a load balancer
+      description: |-
+        Deletes the load balancer along with all of its listeners and backend target registrations.
+
+        Refused while an elastic IP is associated (`LOAD_BALANCER_ELASTIC_IP_ASSOCIATED`), while managed by another platform service (`LOAD_BALANCER_LEASED`), or while another operation runs (`COMPUTE_RESOURCE_BUSY`). Disassociate any elastic IP first.
+      operationId: delete-load-balancer
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      responses:
+        "202":
+          description: Deletion was accepted. The load balancer is `deleting` until removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancer"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}/listeners:
+    get:
+      summary: List listeners of a load balancer
+      operationId: list-load-balancer-listeners
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListenerListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a load balancer listener
+      description: |-
+        Adds a protocol/port listener with optional health checks to this load balancer. `(protocol, protocol_port)` must be unique on the load balancer (409 `LOAD_BALANCER_LISTENER_CONFLICT`).
+
+        The load balancer enters `updating` until the listener is ready.
+      operationId: create-load-balancer-listener
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLoadBalancerListenerRequestBody"
+      responses:
+        "202":
+          description: Listener creation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListener"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}:
+    get:
+      summary: Retrieve a load balancer listener
+      operationId: get-load-balancer-listener
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - name: listenerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListener"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a load balancer listener
+      description: Changes descriptive metadata (`name`) only. To modify `allowed_cidrs`, `health_check`, or `admin_state_up`, use `:configure`.
+      operationId: update-load-balancer-listener
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - name: listenerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLoadBalancerListenerRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListener"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a load balancer listener
+      description: Deletes the listener, its health check, and its backend target registrations.
+      operationId: delete-load-balancer-listener
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - name: listenerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+      responses:
+        "202":
+          description: Listener deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListener"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}:configure:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      - name: listenerId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+    post:
+      summary: Reconfigure a load balancer listener
+      description: |-
+        Updates data-plane settings of the listener (`allowed_cidrs`, `health_check`, and/or `admin_state_up`). Omit a field to keep its current value; set `health_check` to `null` to disable health checking, or set `allowed_cidrs` to `[]` to allow all sources.
+      operationId: configure-load-balancer-listener
+      tags:
+        - load-balancers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigureLoadBalancerListenerRequestBody"
+      responses:
+        "202":
+          description: Listener reconfiguration was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListener"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets:
+    get:
+      summary: List targets of a load balancer listener
+      operationId: list-load-balancer-targets
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - name: listenerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerTargetListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Add a backend target to a listener
+      description: |-
+        Registers a backend IPv4 target in the same virtual private cloud to receive traffic from this listener on `protocol_port`. Specify either a managed `network_interface_address_id` or an explicit `(subnet_id, address)` pair. Duplicate `(address, protocol_port)` targets on the same listener are refused with 409 `LOAD_BALANCER_TARGET_CONFLICT`.
+      operationId: create-load-balancer-target
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - name: listenerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLoadBalancerTargetRequestBody"
+      responses:
+        "202":
+          description: Target addition was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerTarget"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}:replaceTargets:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+      - name: listenerId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+    post:
+      summary: Replace all backend targets of a listener
+      description: Declaratively replaces the full set of backend targets on this listener. Targets omitted from `targets` are removed; new targets are added.
+      operationId: replace-load-balancer-listener-targets
+      tags:
+        - load-balancers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceLoadBalancerListenerTargetsRequestBody"
+      responses:
+        "202":
+          description: Target replacement was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerListener"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets/{targetId}:
+    delete:
+      summary: Remove a backend target from a listener
+      operationId: delete-load-balancer-target
+      tags:
+        - load-balancers
+      parameters:
+        - name: loadBalancerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        - name: listenerId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+        - name: targetId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerTargetId
+      responses:
+        "202":
+          description: Target removal was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoadBalancerTarget"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    LoadBalancerType:
+      description: Layer-4 network load balancer supporting TCP, UDP, and SCTP listeners.
+      type: string
+      enum:
+        - network
+    LoadBalancerStatus:
+      description: "`pending` until created, then `available`. `updating` or `deleting` is shown while an operation runs. `error` means provisioning failed."
+      type: string
+      enum:
+        - pending
+        - available
+        - updating
+        - deleting
+        - error
+        - deleted
+    LoadBalancerOperatingStatus:
+      description: Observed data-plane health state.
+      type: string
+      enum:
+        - online
+        - degraded
+        - offline
+        - no_monitor
+        - unknown
+    LoadBalancerProtocol:
+      type: string
+      enum:
+        - tcp
+        - udp
+        - sctp
+    LoadBalancerAlgorithm:
+      description: Load distribution algorithm across healthy targets (`source_ip_port` uses 5-tuple hash affinity).
+      type: string
+      enum:
+        - source_ip_port
+    LoadBalancerHealthCheckType:
+      type: string
+      enum:
+        - tcp
+        - udp_connect
+    LoadBalancerHealthCheck:
+      description: Active probe settings for monitoring backend targets on a listener.
+      type: object
+      properties:
+        type:
+          $ref: "#/components/schemas/LoadBalancerHealthCheckType"
+        delay_seconds:
+          description: Probe interval in seconds.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 3600
+          default: 5
+        timeout_seconds:
+          description: Probe timeout in seconds; must not exceed `delay_seconds`.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 3600
+          default: 3
+        max_retries:
+          description: Consecutive successful probes required before marking a target online.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 10
+          default: 3
+        max_retries_down:
+          description: Consecutive failed probes required before marking a target offline.
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 10
+          default: 3
+      required:
+        - type
+      additionalProperties: false
+    LoadBalancer:
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        region_id:
+          $ref: ./identifiers.yaml#/components/schemas/RegionId
+        virtual_private_cloud_id:
+          $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        subnet_id:
+          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+        name:
+          type: string
+        description:
+          type: string
+        type:
+          $ref: "#/components/schemas/LoadBalancerType"
+        vip_address:
+          description: Private IPv4 virtual IP allocated in `subnet_id`; null until provisioned.
+          anyOf:
+            - $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+            - type: "null"
+        elastic_ip_id:
+          description: Associated elastic IP providing public access; null when internal-only.
+          anyOf:
+            - $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
+            - type: "null"
+        public_address:
+          description: Public IPv4 address of the associated elastic IP; null when internal-only.
+          anyOf:
+            - $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+            - type: "null"
+        admin_state_up:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/LoadBalancerStatus"
+        operating_status:
+          $ref: "#/components/schemas/LoadBalancerOperatingStatus"
+        lease:
+          description: Platform service currently managing this load balancer; null when user-managed.
+          anyOf:
+            - $ref: ./leases.yaml#/components/schemas/ResourceLease
+            - type: "null"
+        latest_operation:
+          description: Most recent operation started on this load balancer; null when none has been recorded.
+          anyOf:
+            - $ref: ./latest-operations.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - virtual_private_cloud_id
+        - subnet_id
+        - name
+        - description
+        - type
+        - vip_address
+        - elastic_ip_id
+        - public_address
+        - admin_state_up
+        - status
+        - operating_status
+        - lease
+        - latest_operation
+        - created_at
+        - updated_at
+      additionalProperties: false
+    LoadBalancerListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoadBalancer"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateLoadBalancerRequestBody:
+      type: object
+      properties:
+        subnet_id:
+          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+        type:
+          $ref: "#/components/schemas/LoadBalancerType"
+          default: network
+        vip_address:
+          description: Optional private IPv4 virtual IP within `subnet_id`; allocated automatically when omitted.
+          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+      required:
+        - subnet_id
+      additionalProperties: false
+    UpdateLoadBalancerRequestBody:
+      description: Descriptive fields of a load balancer; at least one must be provided.
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+      minProperties: 1
+      additionalProperties: false
+    LoadBalancerListener:
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+        load_balancer_id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        name:
+          type: string
+        protocol:
+          $ref: "#/components/schemas/LoadBalancerProtocol"
+        protocol_port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+        algorithm:
+          $ref: "#/components/schemas/LoadBalancerAlgorithm"
+        allowed_cidrs:
+          description: Source CIDR allowlist; empty permits all sources.
+          type: array
+          items:
+            type: string
+            maxLength: 43
+        health_check:
+          anyOf:
+            - $ref: "#/components/schemas/LoadBalancerHealthCheck"
+            - type: "null"
+        admin_state_up:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/LoadBalancerStatus"
+        operating_status:
+          $ref: "#/components/schemas/LoadBalancerOperatingStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - load_balancer_id
+        - name
+        - protocol
+        - protocol_port
+        - algorithm
+        - allowed_cidrs
+        - health_check
+        - admin_state_up
+        - status
+        - operating_status
+        - created_at
+        - updated_at
+      additionalProperties: false
+    LoadBalancerListenerListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoadBalancerListener"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateLoadBalancerListenerRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        protocol:
+          $ref: "#/components/schemas/LoadBalancerProtocol"
+        protocol_port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+        algorithm:
+          $ref: "#/components/schemas/LoadBalancerAlgorithm"
+          default: source_ip_port
+        allowed_cidrs:
+          description: Optional source CIDR allowlist (for example `["203.0.113.0/24"]`); omit or pass empty to allow all sources.
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 43
+        health_check:
+          anyOf:
+            - $ref: "#/components/schemas/LoadBalancerHealthCheck"
+            - type: "null"
+        admin_state_up:
+          type: boolean
+          default: true
+      required:
+        - protocol
+        - protocol_port
+      additionalProperties: false
+    UpdateLoadBalancerListenerRequestBody:
+      description: Descriptive fields of a listener; at least one must be provided.
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+      minProperties: 1
+      additionalProperties: false
+    ConfigureLoadBalancerListenerRequestBody:
+      description: Data-plane settings to update on a listener; at least one field must be provided.
+      type: object
+      properties:
+        allowed_cidrs:
+          description: Replaces the source CIDR allowlist; pass an empty array to allow all sources.
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 43
+        health_check:
+          description: Replaces the health check; pass null to disable health checking.
+          anyOf:
+            - $ref: "#/components/schemas/LoadBalancerHealthCheck"
+            - type: "null"
+        admin_state_up:
+          type: boolean
+      minProperties: 1
+      additionalProperties: false
+    LoadBalancerTargetType:
+      type: string
+      enum:
+        - network_interface_address
+        - ip_address
+    LoadBalancerTarget:
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerTargetId
+        load_balancer_id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+        listener_id:
+          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+        name:
+          type: string
+        target_type:
+          $ref: "#/components/schemas/LoadBalancerTargetType"
+        network_interface_address_id:
+          anyOf:
+            - $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+            - type: "null"
+        subnet_id:
+          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+        address:
+          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+        protocol_port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+        weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 256
+        admin_state_up:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/LoadBalancerStatus"
+        operating_status:
+          $ref: "#/components/schemas/LoadBalancerOperatingStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - load_balancer_id
+        - listener_id
+        - name
+        - target_type
+        - network_interface_address_id
+        - subnet_id
+        - address
+        - protocol_port
+        - weight
+        - admin_state_up
+        - status
+        - operating_status
+        - created_at
+        - updated_at
+      additionalProperties: false
+    LoadBalancerTargetListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoadBalancerTarget"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    NetworkInterfaceAddressLoadBalancerTargetInput:
+      description: A backend target referenced by its managed Compute network interface IPv4 address.
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        network_interface_address_id:
+          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+        protocol_port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+        weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 256
+          default: 1
+        admin_state_up:
+          type: boolean
+          default: true
+      required:
+        - network_interface_address_id
+        - protocol_port
+      additionalProperties: false
+    IpAddressLoadBalancerTargetInput:
+      description: A backend target referenced by an explicit private IPv4 address in a subnet of the same virtual private cloud.
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        subnet_id:
+          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+        address:
+          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+        protocol_port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+        weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 256
+          default: 1
+        admin_state_up:
+          type: boolean
+          default: true
+      required:
+        - subnet_id
+        - address
+        - protocol_port
+      additionalProperties: false
+    CreateLoadBalancerTargetRequestBody:
+      description: Backend target specification; either a managed network interface address or an explicit subnet and private IPv4 address.
+      oneOf:
+        - $ref: "#/components/schemas/NetworkInterfaceAddressLoadBalancerTargetInput"
+        - $ref: "#/components/schemas/IpAddressLoadBalancerTargetInput"
+    ReplaceLoadBalancerListenerTargetsRequestBody:
+      type: object
+      properties:
+        targets:
+          description: Complete new set of backend targets for this listener.
+          type: array
+          maxItems: 256
+          items:
+            $ref: "#/components/schemas/CreateLoadBalancerTargetRequestBody"
+      required:
+        - targets
+      additionalProperties: false

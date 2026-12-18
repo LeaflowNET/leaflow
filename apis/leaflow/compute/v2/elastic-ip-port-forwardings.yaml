@@ -1,0 +1,288 @@
+paths:
+  /api/v2/elastic-ips/{elasticIpId}/port-forwardings:
+    get:
+      summary: List elastic IP port forwardings
+      description:
+        Lists active TCP/UDP port forwarding rules of the elastic IP, or with `-` those across every elastic IP
+        of the project.
+      operationId: list-elastic-ip-port-forwardings
+      tags:
+        - elastic-ip-port-forwardings
+      parameters:
+        - name: elasticIpId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/ElasticIpIdOrWildcard
+        - name: virtual_private_cloud_id
+          in: query
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        - name: network_interface_id
+          in: query
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceId
+        - name: protocol
+          in: query
+          schema:
+            $ref: "#/components/schemas/ElasticIpPortForwardingProtocol"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ElasticIpPortForwardingListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create an elastic IP port forwarding
+      description: |-
+        Maps an external TCP or UDP port (or contiguous port range) on this elastic IP to a private IPv4 address and
+        port (or equal-width range) inside one virtual private cloud.
+
+        Port forwarding is mutually exclusive with a 1:1 association on the same elastic IP (`409 ELASTIC_IP_ALREADY_ASSOCIATED`)
+        and on the same target private IPv4 address (`409 ELASTIC_IP_PRIVATE_ADDRESS_ASSOCIATED`). All active rules on one
+        elastic IP must target the same virtual private cloud (`409 ELASTIC_IP_PORT_FORWARDING_VPC_MISMATCH`), with non-overlapping
+        external and internal port ranges and at most 50 rules / 100 total mapped ports per elastic IP.
+
+        Provide exactly one of `instance_id` (targets the primary IPv4 address of the instance's primary network interface) or
+        `network_interface_address_id`. Omit `external_port_max` / `internal_port_max` for a single-port rule.
+      operationId: create-elastic-ip-port-forwarding
+      tags:
+        - elastic-ip-port-forwardings
+      parameters:
+        - name: elasticIpId
+          in: path
+          required: true
+          schema:
+            $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateElasticIpPortForwardingRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ElasticIpPortForwarding"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v2/elastic-ips/{elasticIpId}/port-forwardings/{portForwardingId}:
+    parameters:
+      - name: elasticIpId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
+      - name: portForwardingId
+        in: path
+        required: true
+        schema:
+          $ref: ./identifiers.yaml#/components/schemas/ElasticIpPortForwardingId
+    get:
+      summary: Retrieve an elastic IP port forwarding
+      operationId: get-elastic-ip-port-forwarding
+      tags:
+        - elastic-ip-port-forwardings
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ElasticIpPortForwarding"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update an elastic IP port forwarding description
+      description: Updates the description of an active port forwarding rule. Ports, protocol, and target are immutable; create a new rule and delete the old one to change them.
+      operationId: update-elastic-ip-port-forwarding
+      tags:
+        - elastic-ip-port-forwardings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateElasticIpPortForwardingRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ElasticIpPortForwarding"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete an elastic IP port forwarding
+      description: Removes a port forwarding rule from the elastic IP. When the last rule is removed, the elastic IP's virtual private cloud lock is released and address metering returns to idle.
+      operationId: delete-elastic-ip-port-forwarding
+      tags:
+        - elastic-ip-port-forwardings
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    ElasticIpPortForwardingProtocol:
+      type: string
+      enum:
+        - tcp
+        - udp
+    ElasticIpPortForwardingState:
+      type: string
+      enum:
+        - pending
+        - active
+        - deleting
+        - released
+    ElasticIpPortForwarding:
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/ElasticIpPortForwardingId
+        elastic_ip_id:
+          $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
+        virtual_private_cloud_id:
+          $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+        network_interface_id:
+          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceId
+        network_interface_address_id:
+          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+        public_address:
+          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+        private_address:
+          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+        protocol:
+          $ref: "#/components/schemas/ElasticIpPortForwardingProtocol"
+        external_port_min:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        external_port_max:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        internal_port_min:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        internal_port_max:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        description:
+          type: string
+          maxLength: 255
+        state:
+          $ref: "#/components/schemas/ElasticIpPortForwardingState"
+        activated_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - elastic_ip_id
+        - virtual_private_cloud_id
+        - network_interface_id
+        - network_interface_address_id
+        - public_address
+        - private_address
+        - protocol
+        - external_port_min
+        - external_port_max
+        - internal_port_min
+        - internal_port_max
+        - description
+        - state
+        - activated_at
+        - created_at
+        - updated_at
+      additionalProperties: false
+    ElasticIpPortForwardingListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ElasticIpPortForwarding"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateElasticIpPortForwardingRequestBody:
+      description:
+        Specification for one TCP/UDP port forwarding rule. Supply exactly one of `instance_id` or
+        `network_interface_address_id`.
+      type: object
+      properties:
+        protocol:
+          $ref: "#/components/schemas/ElasticIpPortForwardingProtocol"
+        external_port_min:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        external_port_max:
+          description: Inclusive end of the external port range. Defaults to `external_port_min` when omitted.
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        internal_port_min:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        internal_port_max:
+          description: Inclusive end of the internal port range. Defaults to `internal_port_min` when omitted. Must have the same width as the external range.
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65535
+        instance_id:
+          description: Target instance; resolves to the primary private IPv4 address of its primary network interface. Mutually exclusive with `network_interface_address_id`.
+          $ref: ./identifiers.yaml#/components/schemas/InstanceId
+        network_interface_address_id:
+          description: Target private IPv4 address of a network interface in this project and region. Mutually exclusive with `instance_id`.
+          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+        description:
+          type: string
+          maxLength: 255
+      required:
+        - protocol
+        - external_port_min
+        - internal_port_min
+      additionalProperties: false
+    UpdateElasticIpPortForwardingRequestBody:
+      type: object
+      properties:
+        description:
+          type: string
+          maxLength: 255
+      required:
+        - description
+      additionalProperties: false
