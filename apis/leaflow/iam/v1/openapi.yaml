@@ -1223,6 +1223,199 @@ paths:
                 $ref: "#/components/schemas/ServiceAccountSSHKeyResource"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/oidc-providers:
+    get:
+      summary: List external OIDC providers in the current project
+      description: Lists active external OIDC identity providers registered for federated service account authentication. Visible to any project member.
+      operationId: list-oidc-providers
+      tags:
+        - Federation
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCProviderListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Register an external OIDC provider
+      description: |-
+        Registers a trusted external OIDC issuer (such as GitHub Actions, GitLab CI, or an external Kubernetes cluster) for RFC 8693 service account token exchange.
+
+        By default, signing keys are discovered via `/.well-known/openid-configuration`. Supply either `jwks_uri` (explicit remote JWKS URL) or `jwks_json` (inline RFC 7517 JWKS for private issuers), never both.
+
+        Requires `iam:service_accounts.manage`.
+      operationId: create-oidc-provider
+      tags:
+        - Federation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOIDCProviderRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCProviderResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/oidc-providers/{providerId}:
+    get:
+      summary: Get an external OIDC provider
+      description: Visible to any project member.
+      operationId: get-oidc-provider
+      tags:
+        - Federation
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCProviderResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update an external OIDC provider
+      description: Updates provider metadata, allowed audiences, JWKS configuration, claim conditions, or active status. The `issuer_url` cannot be changed after creation. Requires `iam:service_accounts.manage`.
+      operationId: update-oidc-provider
+      tags:
+        - Federation
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOIDCProviderRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCProviderResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete an external OIDC provider
+      description: Disables and soft-deletes the provider together with all federated trust policies referencing it. Requires `iam:service_accounts.manage`.
+      operationId: delete-oidc-provider
+      tags:
+        - Federation
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/service-accounts/{serviceAccountId}/federations:
+    get:
+      summary: List federated trust policies of a service account
+      description: Lists active external OIDC trust policies bound to this service account. Visible to any project member.
+      operationId: list-service-account-federations
+      tags:
+        - Federation
+      parameters:
+        - name: serviceAccountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: provider_id
+          in: query
+          description: Optional OIDC provider UUID filter
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAccountFederationListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a federated trust policy on a service account
+      description: Authorizes an external OIDC subject (and optional claim conditions) issued by a registered OIDC provider to exchange JWTs for this service account. Requires `iam:service_accounts.manage`; binding an `ADMIN` service account additionally requires `OWNER` or `ADMIN`.
+      operationId: create-service-account-federation
+      tags:
+        - Federation
+      parameters:
+        - name: serviceAccountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateServiceAccountFederationRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAccountFederationResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/service-accounts/{serviceAccountId}/federations/{federationId}:
+    delete:
+      summary: Delete a federated trust policy of a service account
+      description: Revokes and soft-deletes the federated trust policy immediately. Requires `iam:service_accounts.manage`.
+      operationId: delete-service-account-federation
+      tags:
+        - Federation
+      parameters:
+        - name: serviceAccountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: federationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
 components:
   securitySchemes:
     bearerAuth:
@@ -2529,4 +2722,235 @@ components:
           minLength: 1
           maxLength: 16384
       required: [name, public_key]
+      additionalProperties: false
+    ClaimConditionsMap:
+      description: >-
+        Map of external JWT claim name to allowed values. Conditions across keys are evaluated with logical AND;
+        values within a key are evaluated with logical OR (exact match or single trailing `*` prefix).
+      type: object
+      additionalProperties:
+        type: array
+        minItems: 1
+        maxItems: 10
+        items:
+          type: string
+          minLength: 1
+          maxLength: 512
+    OIDCProviderResource:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        issuer_url:
+          type: string
+        allowed_audiences:
+          type: array
+          items:
+            type: string
+        jwks_uri:
+          type:
+            - string
+            - "null"
+        jwks_json:
+          type:
+            - string
+            - "null"
+        claim_conditions:
+          $ref: "#/components/schemas/ClaimConditionsMap"
+        status:
+          type: string
+          enum: [ACTIVE, DISABLED]
+        created_by:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - project_id
+        - name
+        - description
+        - issuer_url
+        - allowed_audiences
+        - jwks_uri
+        - jwks_json
+        - claim_conditions
+        - status
+        - created_by
+        - created_at
+        - updated_at
+      additionalProperties: false
+    OIDCProviderListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OIDCProviderResource"
+      required: [items]
+      additionalProperties: false
+    CreateOIDCProviderRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        issuer_url:
+          type: string
+          minLength: 1
+          maxLength: 512
+        allowed_audiences:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        jwks_uri:
+          description: Optional explicit HTTPS JWKS URL overriding OIDC discovery. Mutually exclusive with `jwks_json`.
+          type: string
+          minLength: 1
+          maxLength: 512
+        jwks_json:
+          description: Optional inline RFC 7517 JWKS JSON for private issuers without a public discovery endpoint. Mutually exclusive with `jwks_uri`.
+          type: string
+          minLength: 1
+          maxLength: 65536
+        claim_conditions:
+          $ref: "#/components/schemas/ClaimConditionsMap"
+      required: [name, issuer_url]
+      additionalProperties: false
+    UpdateOIDCProviderRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        allowed_audiences:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        jwks_uri:
+          description: Set an explicit JWKS URL or `null` to clear it. Mutually exclusive with `jwks_json`.
+          type:
+            - string
+            - "null"
+          maxLength: 512
+        jwks_json:
+          description: Set inline RFC 7517 JWKS JSON or `null` to clear it. Mutually exclusive with `jwks_uri`.
+          type:
+            - string
+            - "null"
+          maxLength: 65536
+        claim_conditions:
+          $ref: "#/components/schemas/ClaimConditionsMap"
+        status:
+          type: string
+          enum: [ACTIVE, DISABLED]
+      minProperties: 1
+      additionalProperties: false
+    ServiceAccountFederationResource:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        service_account_id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        subject:
+          type: string
+        claim_conditions:
+          $ref: "#/components/schemas/ClaimConditionsMap"
+        last_used_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        created_by:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - project_id
+        - service_account_id
+        - provider_id
+        - name
+        - description
+        - subject
+        - claim_conditions
+        - last_used_at
+        - created_by
+        - created_at
+        - updated_at
+      additionalProperties: false
+    ServiceAccountFederationListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServiceAccountFederationResource"
+      required: [items]
+      additionalProperties: false
+    CreateServiceAccountFederationRequestBody:
+      type: object
+      properties:
+        provider_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        subject:
+          description: Exact external JWT `sub` or a restricted trailing `*` prefix pattern.
+          type: string
+          minLength: 1
+          maxLength: 512
+        claim_conditions:
+          $ref: "#/components/schemas/ClaimConditionsMap"
+      required: [provider_id, name, subject]
       additionalProperties: false

@@ -933,8 +933,8 @@ paths:
 
   /api/v1/clusters/{clusterId}/workload-identities:
     get:
-      summary: List cluster OIDC workload identity bindings (IRSA)
-      description: Lists Kubernetes ServiceAccount to Leaflow IAM ServiceAccount trust policies bound to this cluster's OIDC issuer.
+      summary: List cluster workload identity bindings
+      description: Lists Kubernetes ServiceAccount to Leaflow IAM ServiceAccount bindings configured on this cluster.
       operationId: list-cluster-workload-identities
       tags:
         - access
@@ -950,8 +950,8 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     post:
-      summary: Create a cluster OIDC workload identity binding (IRSA)
-      description: Authorizes a Kubernetes ServiceAccount (or namespace wildcard) in this cluster to exchange projected OIDC tokens for a Leaflow IAM ServiceAccount scoped token.
+      summary: Create a cluster workload identity binding
+      description: Associates a Kubernetes ServiceAccount (or namespace wildcard `*`) in this cluster with a Leaflow IAM ServiceAccount in the same project (1:1 per Kubernetes ServiceAccount).
       operationId: create-cluster-workload-identity
       tags:
         - access
@@ -974,9 +974,38 @@ paths:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 
   /api/v1/clusters/{clusterId}/workload-identities/{bindingId}:
+    patch:
+      summary: Update a cluster workload identity binding
+      description: Rebinds the Kubernetes ServiceAccount to another IAM ServiceAccount in the same project or updates its description without restarting Pods.
+      operationId: update-cluster-workload-identity
+      tags:
+        - access
+      parameters:
+        - $ref: "#/components/parameters/ClusterId"
+        - name: bindingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkloadIdentityRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkloadIdentityBindingResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
     delete:
-      summary: Delete a cluster OIDC workload identity binding (IRSA)
-      description: Revokes a Kubernetes ServiceAccount to Leaflow IAM ServiceAccount trust binding on this cluster's OIDC provider.
+      summary: Delete a cluster workload identity binding
+      description: Revokes a Kubernetes ServiceAccount to Leaflow IAM ServiceAccount binding on this cluster immediately.
       operationId: delete-cluster-workload-identity
       tags:
         - access
@@ -2416,35 +2445,49 @@ components:
           type: string
           maxLength: 500
 
+    UpdateWorkloadIdentityRequestBody:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        iam_service_account_id:
+          type: string
+          format: uuid
+        description:
+          type: string
+          maxLength: 500
+
     WorkloadIdentityBindingResource:
       type: object
       additionalProperties: false
       required:
         - id
-        - provider_id
+        - namespace
+        - service_account_name
         - iam_service_account_id
-        - subject
+        - iam_service_account_name
         - description
         - created_at
+        - updated_at
       properties:
         id:
           type: string
           format: uuid
-        provider_id:
-          type: string
-          format: uuid
-        iam_service_account_id:
-          type: string
-          format: uuid
-        subject:
-          type: string
         namespace:
           type: string
         service_account_name:
           type: string
+        iam_service_account_id:
+          type: string
+          format: uuid
+        iam_service_account_name:
+          type: string
         description:
           type: string
         created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
 
@@ -2456,10 +2499,6 @@ components:
         - items
       properties:
         oidc_issuer_url:
-          type:
-            - string
-            - "null"
-        provider_id:
           type:
             - string
             - "null"
