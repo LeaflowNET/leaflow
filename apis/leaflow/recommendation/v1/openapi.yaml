@@ -483,6 +483,47 @@ paths:
                 $ref: "#/components/schemas/SimilarItemList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/datasets/{datasetId}/items/{itemId}:matchUsers:
+    parameters:
+      - $ref: "#/components/parameters/DatasetId"
+      - $ref: "#/components/parameters/ItemId"
+    query:
+      operationId: match-item-users
+      tags:
+        - Items
+      summary: Match candidate users for an item
+      description: |-
+        Returns a ranked list of users most likely to be interested in a specific item, combining
+        content semantics, follower graphs, explicit topic/tag preferences, and collaborative signals
+        without mutating session state or recording impressions. Pass `{}` to use defaults.
+
+        Eligibility and fail-closed safety:
+        - Returns `404 RECOMMENDATION_ITEM_NOT_FOUND` if the item does not exist, is `withdrawn`,
+          is expired, or is scheduled in the future (`published_at > now`).
+        - For `unlisted` items, matching is strictly restricted to direct author followers
+          (`followed_author`); topic/tag followers, explicit preferences, and semantic discovery are
+          excluded.
+        - If the response contains non-empty `restrictions` or `audiences`, callers MUST supply a
+          pre-authorized `candidate_user_ids` list or enforce entitlement checks on the returned
+          users before delivering notifications.
+        - If semantic indexing for a newly published item has not completed yet, the call still
+          succeeds with social and preference matches and includes `"semantic_pending"` in
+          `degraded`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MatchItemUsersRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchItemUsersResponse"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v1/datasets/{datasetId}/items/{itemId}/stats:
     parameters:
       - $ref: "#/components/parameters/DatasetId"
@@ -1318,6 +1359,12 @@ components:
         author_diversity:
           type: boolean
           description: Dampen repeated items from the same author within a single page.
+        cold_start_target_readers:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 5000
+          description: Minimum 24-hour reader target for recently published items (<24h) to receive relevance-gated home exploration guarantee (0 disables cold-start guarantee; requires `fresh_every > 0`).
     DatasetDomain:
       type: string
       enum:
@@ -3439,3 +3486,171 @@ components:
             $ref: "#/components/schemas/UserInteraction"
         pagination:
           $ref: ../../type/v1/pagination.yaml#/components/schemas/CursorPagination
+    MatchUserSource:
+      type: string
+      enum:
+        - semantic
+        - following
+        - preferences
+      description: Candidate retrieval source for item-to-user matching.
+    MatchUserReason:
+      type: string
+      enum:
+        - followed_author
+        - followed_topic
+        - followed_tag
+        - semantic
+        - preferred_topic
+        - preferred_tag
+        - collaborative
+      description: Signal contributing to a user match.
+    MatchDegradedReason:
+      type: string
+      enum:
+        - semantic_pending
+        - semantic_unavailable
+        - following_unavailable
+        - preferences_unavailable
+      description: Partial degradation indicator explaining which retrieval source was pending or unavailable.
+    MatchItemUsersRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        limit:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 500
+          default: 50
+          description: Maximum number of matched users to return (1-500). Defaults to 50.
+        active_within_days:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 90
+          default: 30
+          description: Only include users active within the last N days (1-90). Defaults to 30.
+        min_score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: Minimum calibrated relevance score in `[0, 1]`. Defaults to 0.
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/MatchUserSource"
+          description: Optional subset of retrieval sources to query. Omitting enables all eligible sources.
+        candidate_user_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: Optional caller-supplied pool of up to 500 unique user identifiers to score and filter instead of dataset-wide retrieval.
+        exclude_user_ids:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: Optional list of up to 1000 unique user identifiers to exclude from results.
+        exclude_interacted:
+          type: boolean
+          default: true
+          description: When `true` (default), excludes users who have already viewed or interacted with the item.
+    MatchedUser:
+      type: object
+      additionalProperties: false
+      required:
+        - user_id
+        - rank
+        - score
+        - reasons
+        - last_active_at
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        rank:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 1-based rank position in the returned list.
+        score:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: Calibrated relevance score in `[0, 1]`.
+        reasons:
+          type: array
+          items:
+            $ref: "#/components/schemas/MatchUserReason"
+          description: Match signals that qualified and boosted this user.
+        last_active_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Timestamp of the user's most recent recorded activity, or null if only explicit follows/preferences exist.
+    MatchItemUsersResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - status
+        - restrictions
+        - audiences
+        - languages
+        - generated_at
+        - degraded
+        - users
+      properties:
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          $ref: "#/components/schemas/ItemStatus"
+        restrictions:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          description: Restriction labels on the item; when non-empty, callers must enforce user entitlements before delivery.
+        audiences:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          description: Audience scopes on the item; when non-empty, callers must enforce audience membership before delivery.
+        languages:
+          type: array
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
+        generated_at:
+          type: string
+          format: date-time
+        degraded:
+          type: array
+          items:
+            $ref: "#/components/schemas/MatchDegradedReason"
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/MatchedUser"
