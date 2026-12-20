@@ -268,7 +268,7 @@ paths:
       tags:
         - Items
       summary: List items
-      description: Lists items in the dataset, ordered by `published_at` descending then `item_id` descending, including non-public items.
+      description: Lists items in the dataset, ordered by `published_at` descending then `item_id` descending, including unlisted and withdrawn items.
       parameters:
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
@@ -316,7 +316,7 @@ paths:
       tags:
         - Items
       summary: Get an item
-      description: Returns the current state for a single item, including non-public items.
+      description: Returns the current state for a single item, including unlisted and withdrawn items.
       responses:
         "200":
           description: OK
@@ -332,9 +332,11 @@ paths:
         - Items
       summary: Synchronize an item
       description: |-
-        Upserts an item. Replaying the same revision with identical fields is idempotent.
+        Upserts an item projection. Replaying the same revision with identical fields is idempotent.
         Sending a stale revision or differing content for the same revision fails with
-        `RECOMMENDATION_REVISION_CONFLICT`. Set `public` to `false` with a higher revision to withdraw.
+        `RECOMMENDATION_REVISION_CONFLICT`. Use `status` (`listed`, `unlisted`, or `withdrawn`; defaults
+        to `listed`) to control catalog distribution. Set `status: "withdrawn"` with a higher revision to
+        withdraw while preserving revision history (omitting `published_at` is allowed when withdrawing).
       requestBody:
         required: true
         content:
@@ -352,9 +354,21 @@ paths:
         - Items
       summary: Delete an item
       description: |-
-        Permanently deletes an item from the dataset catalog, similarity index, and serving pool.
-        Idempotent: deleting an absent item succeeds with `204 No Content`. Use `sync-item` with
-        `public: false` instead when you want to keep draft or withdrawn revision history.
+        Permanently deletes an item from the dataset catalog, similarity index, and serving pool while
+        retaining a monotonic revision tombstone to block stale out-of-order replays.
+        Idempotent: deleting an absent item succeeds with `204 No Content`. Optional `revision` enforces
+        a monotonic source high-watermark (`revision >= current_revision`, failing with `409
+        RECOMMENDATION_REVISION_CONFLICT` if a higher revision already exists). Use `sync-item` with
+        `status: "withdrawn"` instead when you want to keep item records or analytics queryable.
+      parameters:
+        - name: revision
+          in: query
+          required: false
+          description: Optional monotonic source revision high-watermark (`>=` current item revision). Rejects stale deletes with `409 RECOMMENDATION_REVISION_CONFLICT` and blocks older replays.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
       responses:
         "204":
           description: No Content
@@ -370,10 +384,12 @@ paths:
         - Items
       summary: List similar items
       description: |-
-        Returns stateless, cacheable similar public items for a seed item without requiring a user
-        or session. Strictly excludes non-public and future-dated items. Returns `404 RECOMMENDATION_ITEM_NOT_FOUND`
-        if the seed item does not exist or is not public. For user-personalized, session-deduplicated
-        next-item feeds, use `recommend` with `scene: "next"`.
+        Returns stateless, cacheable similar listed items for a seed item without requiring a user
+        or session. Excludes unlisted, withdrawn, future-dated, expired, and unauthorized restricted or
+        audience-scoped candidates. Returns `404 RECOMMENDATION_ITEM_NOT_FOUND` if the seed item does not
+        exist, is withdrawn, is expired, or fails `allowed_restrictions`/`allowed_audiences` checks.
+        Note: query parameters on GET requests may appear in HTTP access logs. For user-personalized,
+        session-deduplicated next-item feeds, use `recommend` with `scene: "next"`.
       parameters:
         - name: limit
           in: query
@@ -409,6 +425,55 @@ paths:
             format: double
             minimum: 0
             maximum: 1
+        - name: allowed_restrictions
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: Optional comma-separated restriction labels explicitly permitted for this request (fail-closed subset match; omitted allows only unrestricted items).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              minLength: 1
+              maxLength: 64
+        - name: allowed_audiences
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: Optional comma-separated audience scopes permitted for this request (fail-closed intersection match; omitted allows only global items without audience scopes).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              minLength: 1
+              maxLength: 64
+        - name: languages
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: Optional comma-separated BCP-47 language codes to filter candidate items (omitted matches all languages).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              minLength: 2
+              maxLength: 32
+        - name: exclude_undetermined_language
+          in: query
+          required: false
+          description: When `true` and `languages` is provided, excludes items with undetermined or empty languages. Defaults to `false`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: OK
@@ -429,7 +494,7 @@ paths:
       summary: Get item performance metrics
       description: |-
         Returns engagement metrics for a single item over the requested window together with its
-        rolling 24-hour reader counts and growth velocity. Succeeds for withdrawn (`public: false`) items
+        rolling 24-hour reader counts and growth velocity. Succeeds for unlisted and withdrawn items
         and returns `404 RECOMMENDATION_ITEM_NOT_FOUND` only when the item does not exist.
       parameters:
         - name: window
@@ -478,10 +543,13 @@ paths:
         - Feeds
       summary: Get site-wide trending items
       description: |-
-        Returns the public site-wide (or topic/tag-scoped) leaderboard for the dataset without requiring a
-        user session. Supports `hot` (rolling 24-hour unique readers) and `rising` (growth velocity
-        relative to the prior 24-hour window). Non-public and future-dated items are strictly excluded.
-        When `topic` or `tag` is supplied, results are filtered from the dataset's top 500 trending pool.
+        Returns the listed site-wide (or topic/tag/language-scoped) leaderboard for the dataset without
+        requiring a user session. Supports `hot` (rolling 24-hour unique readers) and `rising` (growth
+        velocity relative to the prior 24-hour window). Unlisted, withdrawn, future-dated, expired, and
+        unauthorized restricted or audience-scoped items are strictly excluded. Items with
+        `ranking_weight < 1.0` are proportionally demoted in ordering while displaying true reader counts;
+        weights above `1.0` are capped at `1.0` on trending leaderboards. Note: query parameters on GET
+        requests may appear in HTTP access logs.
       parameters:
         - name: type
           in: query
@@ -514,6 +582,55 @@ paths:
             format: int64
             minimum: 1
             maximum: 50
+        - name: allowed_restrictions
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: Optional comma-separated restriction labels explicitly permitted for this leaderboard (fail-closed subset match; omitted returns only unrestricted items).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              minLength: 1
+              maxLength: 64
+        - name: allowed_audiences
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: Optional comma-separated audience scopes permitted for this leaderboard (fail-closed intersection match; omitted returns only global items without audience scopes).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              minLength: 1
+              maxLength: 64
+        - name: languages
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: Optional comma-separated BCP-47 language codes to filter the leaderboard (omitted returns all languages).
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              minLength: 2
+              maxLength: 32
+        - name: exclude_undetermined_language
+          in: query
+          required: false
+          description: When `true` and `languages` is provided, excludes items with undetermined or empty languages. Defaults to `false`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: OK
@@ -564,9 +681,10 @@ paths:
       description: |-
         Scores and orders a caller-supplied list of up to 200 unique `item_ids` for a user (for example,
         personalizing search results, following timelines, or curated collections). Does not require a
-        session and does not mutate main-feed pagination deduplication. Non-public, future-dated, or
-        blocked-author items are omitted; unknown or not-yet-indexed `item_ids` are preserved at the bottom
-        with `score: 0` and `revision: 0` rather than failing the request.
+        session and does not mutate main-feed pagination deduplication. Both `listed` and `unlisted` items
+        are eligible. Withdrawn, future-dated, expired, blocked-author, or unauthorized restricted /
+        audience-scoped items are omitted; unknown or not-yet-indexed `item_ids` are preserved at the
+        bottom with `score: 0` and `revision: 0` rather than failing the request.
       requestBody:
         required: true
         content:
@@ -1299,6 +1417,17 @@ components:
         updated_at:
           type: string
           format: date-time
+    ItemStatus:
+      type: string
+      enum:
+        - listed
+        - unlisted
+        - withdrawn
+      description: |-
+        Distribution status of an item:
+        - `listed`: eligible for all discovery surfaces (`home`, `next`, `hot`, `trending`, `similar`), `following`, and `rank-items`.
+        - `unlisted`: excluded from out-of-network discovery and leaderboards, while remaining eligible for `following`, `rank-items`, and similarity seeds.
+        - `withdrawn`: excluded from all serving surfaces while preserving the item record and revision history.
     Item:
       type: object
       additionalProperties: false
@@ -1310,7 +1439,11 @@ components:
         - topic
         - tags
         - published_at
-        - public
+        - status
+        - restrictions
+        - audiences
+        - languages
+        - ranking_weight
         - revision
         - created_at
         - updated_at
@@ -1342,8 +1475,44 @@ components:
         published_at:
           type: string
           format: date-time
-        public:
-          type: boolean
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Optional UTC expiration timestamp after which the item stops serving automatically.
+        status:
+          $ref: "#/components/schemas/ItemStatus"
+        restrictions:
+          type: array
+          maxItems: 16
+          description: Fail-closed AND gate labels (all listed labels must be explicitly allowed by the caller to serve this item). Isolated from personalization interest profiles.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        audiences:
+          type: array
+          maxItems: 16
+          description: Fail-closed OR audience scopes (empty means globally visible; non-empty requires at least one matching scope in the request). Isolated from personalization interest profiles.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        languages:
+          type: array
+          maxItems: 4
+          description: Normalized lowercase BCP-47 language codes for this item (empty means language-agnostic). Supports multi-language items.
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
+        ranking_weight:
+          type: number
+          format: double
+          minimum: 0.1
+          maximum: 3
+          description: Post-scoring ranking multiplier in `[0.1, 3.0]` (`1.0` neutral; `< 1.0` downranks; `> 1.0` boosts personalized feeds only).
         revision:
           type: integer
           format: int64
@@ -1358,8 +1527,6 @@ components:
       type: object
       additionalProperties: false
       required:
-        - published_at
-        - public
         - revision
       properties:
         author_id:
@@ -1392,8 +1559,50 @@ components:
         published_at:
           type: string
           format: date-time
-        public:
-          type: boolean
+          description: Required when `status` is `listed` or `unlisted`; optional when `status` is `withdrawn`.
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Optional UTC expiration timestamp strictly after `published_at`. Omit or pass null for no expiration.
+        status:
+          $ref: "#/components/schemas/ItemStatus"
+          description: Distribution status. Defaults to `listed` when omitted.
+        restrictions:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional fail-closed AND gate labels (`^[a-z0-9][a-z0-9._:/-]{0,63}$`). Every label must be allowed by the request (`allowed_restrictions`) to serve this item.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        audiences:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: |-
+            Optional fail-closed OR audience scopes (`^[a-z0-9][a-z0-9._:/-]{0,63}$`). Empty means globally visible; non-empty requires at least one matching scope in `allowed_audiences`. Combine with `restrictions` for AND+OR rules (for example `restrictions: ["tier:vip"]` with `audiences: ["region:us", "region:jp"]`).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        languages:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          description: Optional BCP-47 language codes (for example `["zh"]`, `["zh", "en"]`, `["zh-hant"]`, or `["und"]`). Empty means language-agnostic.
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
+        ranking_weight:
+          type: number
+          format: double
+          minimum: 0.1
+          maximum: 3
+          description: Optional post-scoring ranking multiplier in `[0.1, 3.0]`. Defaults to `1.0`. Values below `1.0` demote across feeds and trending; values above `1.0` boost personalized feeds and `rank-items` only.
         revision:
           type: integer
           format: int64
@@ -1403,8 +1612,6 @@ components:
       additionalProperties: false
       required:
         - item_id
-        - published_at
-        - public
         - revision
       properties:
         item_id:
@@ -1441,8 +1648,49 @@ components:
         published_at:
           type: string
           format: date-time
-        public:
-          type: boolean
+          description: Required when `status` is `listed` or `unlisted`; optional when `status` is `withdrawn`.
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Optional UTC expiration timestamp strictly after `published_at`. Omit or pass null for no expiration.
+        status:
+          $ref: "#/components/schemas/ItemStatus"
+          description: Distribution status. Defaults to `listed` when omitted.
+        restrictions:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional fail-closed AND gate labels (`^[a-z0-9][a-z0-9._:/-]{0,63}$`).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        audiences:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional fail-closed OR audience scopes (`^[a-z0-9][a-z0-9._:/-]{0,63}$`).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        languages:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          description: Optional BCP-47 language codes. Empty means language-agnostic.
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
+        ranking_weight:
+          type: number
+          format: double
+          minimum: 0.1
+          maximum: 3
+          description: Optional post-scoring ranking multiplier in `[0.1, 3.0]`. Defaults to `1.0`.
         revision:
           type: integer
           format: int64
@@ -1613,6 +1861,37 @@ components:
             type: string
             minLength: 1
             maxLength: 200
+        allowed_restrictions:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional fail-closed restriction labels explicitly permitted for this request (omitted or empty permits only unrestricted items).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        allowed_audiences:
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          description: Optional fail-closed audience scopes permitted for this request (omitted or empty permits only global items without audience scopes).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        languages:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional BCP-47 language codes to filter candidates. On `home`, `next`, and `hot`, omitting this field inherits `UserPreferences.preferred_languages`; passing an explicit empty array `[]` disables language filtering for this request. On `following`, language filtering applies only when explicitly supplied.
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
+        exclude_undetermined_language:
+          type: boolean
+          default: false
+          description: When `true` and language filtering is active, excludes items with empty or undetermined (`und`) language codes. Defaults to `false`.
     FeedItem:
       type: object
       additionalProperties: false
@@ -1971,7 +2250,9 @@ components:
       required:
         - datasets
         - items
-        - public_items
+        - listed_items
+        - unlisted_items
+        - withdrawn_items
         - metrics
       properties:
         datasets:
@@ -1982,7 +2263,15 @@ components:
           type: integer
           format: int64
           minimum: 0
-        public_items:
+        listed_items:
+          type: integer
+          format: int64
+          minimum: 0
+        unlisted_items:
+          type: integer
+          format: int64
+          minimum: 0
+        withdrawn_items:
           type: integer
           format: int64
           minimum: 0
@@ -1996,7 +2285,9 @@ components:
         - name
         - revision
         - items
-        - public_items
+        - listed_items
+        - unlisted_items
+        - withdrawn_items
         - latest_item_at
         - personalization_status
         - last_trained_at
@@ -2016,7 +2307,15 @@ components:
           type: integer
           format: int64
           minimum: 0
-        public_items:
+        listed_items:
+          type: integer
+          format: int64
+          minimum: 0
+        unlisted_items:
+          type: integer
+          format: int64
+          minimum: 0
+        withdrawn_items:
           type: integer
           format: int64
           minimum: 0
@@ -2172,14 +2471,52 @@ components:
             type: string
             minLength: 1
             maxLength: 64
-        public:
-          type: boolean
+        statuses:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          description: Matches items in any of the specified distribution statuses.
+          items:
+            $ref: "#/components/schemas/ItemStatus"
+        restrictions:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          description: Matches items carrying any of the listed restriction labels.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        audiences:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          description: Matches items carrying any of the listed audience scopes.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        languages:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          description: Matches items tagged with any of the listed BCP-47 language codes.
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
         title_contains:
           type: string
           minLength: 1
           maxLength: 200
           description: Case-insensitive literal substring.
         published_at:
+          $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
+        expires_at:
           $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
         created_at:
           $ref: ../../type/v1/query.yaml#/components/schemas/TimestampRange
@@ -2435,6 +2772,37 @@ components:
             type: string
             minLength: 1
             maxLength: 200
+        allowed_restrictions:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional fail-closed restriction labels explicitly permitted for this request (omitted or empty omits all restricted items).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        allowed_audiences:
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          description: Optional fail-closed audience scopes permitted for this request (omitted or empty omits all audience-scoped items).
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        languages:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional explicit BCP-47 language filter for `rank-items` (omitted does not filter by language).
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
+        exclude_undetermined_language:
+          type: boolean
+          default: false
+          description: When `true` and `languages` is non-empty, omits items with empty or undetermined (`und`) language codes. Defaults to `false`.
     RankedItem:
       type: object
       additionalProperties: false
@@ -2693,6 +3061,15 @@ components:
             type: string
             minLength: 1
             maxLength: 200
+        preferred_languages:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          description: Optional preferred BCP-47 language codes automatically applied to `home`, `next`, and `hot` feeds when the request omits `languages`.
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
     UserPreferences:
       type: object
       additionalProperties: false
@@ -2733,6 +3110,12 @@ components:
             type: string
             minLength: 1
             maxLength: 200
+        preferred_languages:
+          type: array
+          items:
+            type: string
+            minLength: 2
+            maxLength: 32
         updated_at:
           type:
             - string
