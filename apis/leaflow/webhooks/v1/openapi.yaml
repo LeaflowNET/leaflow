@@ -1,0 +1,1527 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Webhooks API
+  version: 1.0.0
+  description: |-
+    Project-scoped tenant REST API for managing reliable webhook endpoints, browsing platform
+    event type catalogs, inspecting 30-day event and delivery history, replaying individual events,
+    recovering missed deliveries, and viewing delivery metrics.
+
+    Deliveries conform to Standard Webhooks 1.0 (`webhook-id`, `webhook-timestamp`,
+    `webhook-signature` with `whsec_` keys and `v1,<base64>` signatures) and emit standard
+    `{ "id", "type", "timestamp", "data" }` JSON envelopes. Event types are owned and published
+    exclusively by platform services; project members cannot create custom event types or
+    manually publish webhook events.
+
+    ## Permissions
+    - `webhooks:event_type.read`: list and inspect platform event types and schemas
+    - `webhooks:endpoint.read`: list and inspect project webhook endpoints
+    - `webhooks:endpoint.manage`: create, update, enable, disable, delete, rotate secrets, and test endpoints
+    - `webhooks:delivery.read`: inspect 30-day events, deliveries, attempts, recovery jobs, and metrics
+    - `webhooks:delivery.replay`: replay events and create or cancel recovery jobs
+
+    ## Common Error Reasons
+    All error responses follow `leaflow/type/v1/error.yaml` with stable `reason` codes such as
+    `WEBHOOKS_EVENT_TYPE_NOT_FOUND`, `WEBHOOKS_ENDPOINT_NOT_FOUND`, `WEBHOOKS_ENDPOINT_INVALID`,
+    `WEBHOOKS_ENDPOINT_NAME_EXISTS`, `WEBHOOKS_ENDPOINT_URL_EXISTS`,
+    `WEBHOOKS_PROJECT_ENDPOINT_QUOTA_EXCEEDED`, `WEBHOOKS_HOST_ENDPOINT_QUOTA_EXCEEDED`,
+    `WEBHOOKS_ENDPOINT_SUSPENDED`, `WEBHOOKS_ENDPOINT_NOT_ENABLED`,
+    `WEBHOOKS_SECRET_ROTATION_IN_PROGRESS`, `WEBHOOKS_TARGET_BLOCKED`,
+    `WEBHOOKS_TARGET_ADMIN_BLOCKED`, `WEBHOOKS_PROBE_RATE_LIMITED`,
+    `WEBHOOKS_MESSAGE_NOT_FOUND`, `WEBHOOKS_RECOVERY_WINDOW_INVALID`,
+    `WEBHOOKS_RECOVERY_JOB_ACTIVE`, and `WEBHOOKS_RECOVERY_JOB_NOT_FOUND`.
+servers:
+  - url: https://webhooks.leaflow.cloud
+    description: Leaflow Cloud public Webhooks API
+security:
+  - bearerAuth: []
+tags:
+  - name: EventTypes
+    description: Read-only catalog of platform webhook event types, schemas, and examples
+  - name: Endpoints
+    description: Project webhook destination endpoints, subscriptions, and signing secrets
+  - name: Deliveries
+    description: 30-day event logs, delivery statuses, attempt logs, replay, and recovery
+  - name: Metrics
+    description: Delivery success rates and latency percentiles
+paths:
+  /api/v1/event-types:
+    get:
+      summary: List platform webhook event types
+      description: |-
+        Lists active (and optionally deprecated) platform event types available for webhook
+        subscription. Archived event types are excluded. Requires `webhooks:event_type.read`.
+      operationId: list-event-types
+      tags:
+        - EventTypes
+      parameters:
+        - name: service
+          in: query
+          description: Filter by owning platform service name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: keyword
+          in: query
+          description: Substring match on event name or description.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: include_deprecated
+          in: query
+          description: Include deprecated event types; defaults to false.
+          schema:
+            type: boolean
+            default: false
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventTypeListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/event-types/{eventTypeName}:
+    get:
+      summary: Get a platform webhook event type
+      description: |-
+        Returns full event type metadata, active JSON Schema versions, and complete payload
+        examples so subscribers know the exact payload delivered. Requires `webhooks:event_type.read`.
+      operationId: get-event-type
+      tags:
+        - EventTypes
+      parameters:
+        - name: eventTypeName
+          in: path
+          required: true
+          description: Canonical platform event type name.
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 128
+            pattern: "^[a-z](?:[a-z0-9_]*[a-z0-9])?(?:\\.[a-z](?:[a-z0-9_]*[a-z0-9])?){2,}$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventTypeDetailResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints:
+    get:
+      summary: List project webhook endpoints
+      description: |-
+        Lists active and disabled webhook endpoints belonging to the current project. Soft-deleted
+        endpoints are excluded. Requires `webhooks:endpoint.read`.
+      operationId: list-endpoints
+      tags:
+        - Endpoints
+      parameters:
+        - name: status
+          in: query
+          description: Filter by endpoint status.
+          schema:
+            $ref: "#/components/schemas/EndpointStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a webhook endpoint
+      description: |-
+        Creates a new HTTPS webhook destination endpoint and returns its Standard Webhooks signing
+        secret (`whsec_<base64>`) exactly once. Enforces per-project (10) and per-host (3) enabled
+        endpoint quotas, canonical URL deduplication, subscription catalog validation, and blocked
+        target enforcement. Requires `webhooks:endpoint.manage`.
+      operationId: create-endpoint
+      tags:
+        - Endpoints
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEndpointRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointWithSecretResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    get:
+      summary: Get a webhook endpoint
+      description: Returns a single project webhook endpoint configuration. Requires `webhooks:endpoint.read`.
+      operationId: get-endpoint
+      tags:
+        - Endpoints
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a webhook endpoint
+      description: |-
+        Updates endpoint metadata, URL, subscriptions, or rate limits. At least one field must be
+        supplied. When `subscriptions` is provided, it replaces the endpoint's full subscription
+        set. Administratively suspended endpoints cannot be updated. Requires `webhooks:endpoint.manage`.
+      operationId: update-endpoint
+      tags:
+        - Endpoints
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEndpointRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a webhook endpoint
+      description: |-
+        Soft-deletes the endpoint and cancels pending retries and active recovery jobs while
+        preserving 30-day delivery history for troubleshooting. Requires `webhooks:endpoint.manage`.
+      operationId: delete-endpoint
+      tags:
+        - Endpoints
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:enable:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    post:
+      summary: Enable a webhook endpoint
+      description: |-
+        Re-enables a `disabled` or `auto_disabled` endpoint and clears continuous failure tracking.
+        Administratively `suspended` endpoints cannot be enabled by project members
+        (`403 WEBHOOKS_ENDPOINT_SUSPENDED`). Requires `webhooks:endpoint.manage`.
+      operationId: enable-endpoint
+      tags:
+        - Endpoints
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:disable:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    post:
+      summary: Disable a webhook endpoint
+      description: |-
+        Disables delivery to the endpoint and cancels pending retries and active recovery jobs.
+        Requires `webhooks:endpoint.manage`.
+      operationId: disable-endpoint
+      tags:
+        - Endpoints
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:rotateSecret:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    post:
+      summary: Rotate endpoint signing secret
+      description: |-
+        Generates a new `whsec_` signing secret and returns it exactly once. During the grace
+        period, outbound `webhook-signature` headers carry both new and previous `v1` signatures.
+        Returns `409 WEBHOOKS_SECRET_ROTATION_IN_PROGRESS` if an earlier grace period is still
+        active unless `force` is set to `true`. Requires `webhooks:endpoint.manage`.
+      operationId: rotate-endpoint-secret
+      tags:
+        - Endpoints
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RotateSecretRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointWithSecretResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:test:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    post:
+      summary: Send a connectivity test webhook
+      description: |-
+        Sends a signed synthetic `leaflow.webhooks.endpoint.test` event to verify TLS, reachability,
+        and signature verification. Rate-limited to 10 probes per minute per endpoint. Administratively
+        `suspended` endpoints return `403 WEBHOOKS_ENDPOINT_SUSPENDED`. Requires `webhooks:endpoint.manage`.
+      operationId: test-endpoint
+      tags:
+        - Endpoints
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestEndpointResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/events:
+    get:
+      summary: List published project events
+      description: |-
+        Lists platform events published for the current project within the 30-day retention window
+        using keyset cursor pagination (newest first). Requires `webhooks:delivery.read`.
+      operationId: list-events
+      tags:
+        - Deliveries
+      parameters:
+        - name: event_type
+          in: query
+          description: Filter by exact event type name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: from
+          in: query
+          description: Inclusive start timestamp (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Exclusive end timestamp (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/events/{eventId}:
+    get:
+      summary: Get a published project event
+      description: |-
+        Returns a single 30-day event with its schema version, routing attributes, and immutable
+        Standard Webhooks JSON envelope. Requires `webhooks:delivery.read`.
+      operationId: get-event
+      tags:
+        - Deliveries
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          description: Event UUID.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventDetailResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    get:
+      summary: List endpoint deliveries
+      description: |-
+        Lists delivery statuses for a webhook endpoint within the 30-day retention window using
+        keyset cursor pagination (newest first). Available even for soft-deleted endpoints.
+        Requires `webhooks:delivery.read`.
+      operationId: list-endpoint-deliveries
+      tags:
+        - Deliveries
+      parameters:
+        - name: status
+          in: query
+          description: Filter by delivery status.
+          schema:
+            $ref: "#/components/schemas/DeliveryStatus"
+        - name: event_type
+          in: query
+          description: Filter by exact event type name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: event_id
+          in: query
+          description: Filter by a specific event UUID.
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          description: Inclusive start event timestamp (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Exclusive end event timestamp (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}/attempts:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    get:
+      summary: List endpoint delivery attempts
+      description: |-
+        Lists individual delivery attempts for an endpoint within the 30-day retention window using
+        keyset cursor pagination (newest first). Requires `webhooks:delivery.read`.
+      operationId: list-endpoint-attempts
+      tags:
+        - Deliveries
+      parameters:
+        - name: delivery_id
+          in: query
+          description: Filter by delivery UUID.
+          schema:
+            type: string
+            format: uuid
+        - name: event_id
+          in: query
+          description: Filter by event UUID.
+          schema:
+            type: string
+            format: uuid
+        - name: outcome
+          in: query
+          description: Filter by attempt outcome.
+          schema:
+            $ref: "#/components/schemas/AttemptOutcome"
+        - name: from
+          in: query
+          description: Inclusive start attempt timestamp (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Exclusive end attempt timestamp (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Cursor
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Limit
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttemptListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}/events/{eventId}:replay:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+      - name: eventId
+        in: path
+        required: true
+        description: Event UUID to replay.
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Replay a single event to an endpoint
+      description: |-
+        Re-enqueues a 30-day retained event for immediate delivery to an enabled endpoint. Preserves
+        the original `webhook-id` and body by default; pass `regenerate_message_id: true` only when
+        debugging receivers that deduplicate by `webhook-id`. Requires `webhooks:delivery.replay`.
+      operationId: replay-event
+      tags:
+        - Deliveries
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplayEventRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplayEventResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:recover:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    post:
+      summary: Start a missed-delivery recovery job
+      description: |-
+        Creates an asynchronous recovery job to redeliver matching events within `[from, to)` that
+        have not yet succeeded for this enabled endpoint. Enforces a 60-second safety lag
+        (`to <= now - 60s`), a 7-day maximum window, 30-day retention bounds, at most 50,000 events
+        per job, and one active recovery job per endpoint (`409 WEBHOOKS_RECOVERY_JOB_ACTIVE`).
+        Requires `webhooks:delivery.replay`.
+      operationId: recover-endpoint
+      tags:
+        - Deliveries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecoverEndpointRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryJobResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}/recovery-jobs:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+    get:
+      summary: List recovery jobs for an endpoint
+      description: Lists asynchronous recovery jobs created for an endpoint. Requires `webhooks:delivery.read`.
+      operationId: list-recovery-jobs
+      tags:
+        - Deliveries
+      parameters:
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryJobListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}/recovery-jobs/{jobId}:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+      - name: jobId
+        in: path
+        required: true
+        description: Recovery job UUID.
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Get a recovery job
+      description: Returns the current status and progress of a single recovery job. Requires `webhooks:delivery.read`.
+      operationId: get-recovery-job
+      tags:
+        - Deliveries
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryJobResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}/recovery-jobs/{jobId}:cancel:
+    parameters:
+      - $ref: "#/components/parameters/EndpointId"
+      - name: jobId
+        in: path
+        required: true
+        description: Recovery job UUID.
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Cancel a pending or running recovery job
+      description: Stops an in-progress recovery job from enqueueing further events. Requires `webhooks:delivery.replay`.
+      operationId: cancel-recovery-job
+      tags:
+        - Deliveries
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryJobResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/metrics/summary:
+    get:
+      summary: Get project webhook delivery metrics summary
+      description: |-
+        Returns aggregated delivery counts, success rate, and P50/P95/P99 latency for `[from, to)`.
+        When `from` and `to` are omitted, defaults to the trailing 24 hours. Maximum span is 365 days.
+        Requires `webhooks:delivery.read`.
+      operationId: get-metrics-summary
+      tags:
+        - Metrics
+      parameters:
+        - name: from
+          in: query
+          description: Inclusive start timestamp (RFC 3339). Defaults to `to - 24h`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Exclusive end timestamp (RFC 3339). Defaults to current UTC time.
+          schema:
+            type: string
+            format: date-time
+        - name: endpoint_id
+          in: query
+          description: Optional endpoint UUID filter.
+          schema:
+            type: string
+            format: uuid
+        - name: event_type
+          in: query
+          description: Optional event type filter.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsSummaryResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/metrics/timeseries:
+    get:
+      summary: Get project webhook delivery metrics time series
+      description: |-
+        Returns bucketed delivery counts and latency percentiles over `[from, to)`. Defaults to the
+        trailing 24 hours when omitted. Maximum allowed range depends on `granularity`: `1m` (24h),
+        `5m` (7d), `15m` (30d), `1h` (90d), `1d` (365d). Requires `webhooks:delivery.read`.
+      operationId: get-metrics-timeseries
+      tags:
+        - Metrics
+      parameters:
+        - name: from
+          in: query
+          description: Inclusive start timestamp (RFC 3339). Defaults to `to - 24h`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Exclusive end timestamp (RFC 3339). Defaults to current UTC time.
+          schema:
+            type: string
+            format: date-time
+        - name: granularity
+          in: query
+          description: Time bucket granularity; defaults to `1h`.
+          schema:
+            $ref: "#/components/schemas/MetricsGranularity"
+        - name: endpoint_id
+          in: query
+          description: Optional endpoint UUID filter.
+          schema:
+            type: string
+            format: uuid
+        - name: event_type
+          in: query
+          description: Optional event type filter.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsTimeseriesResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  parameters:
+    EndpointId:
+      name: endpointId
+      in: path
+      required: true
+      description: Webhook endpoint UUID.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    EventTypeStatus:
+      type: string
+      enum:
+        - active
+        - deprecated
+        - archived
+    EventSchemaStatus:
+      type: string
+      enum:
+        - active
+        - archived
+    EndpointStatus:
+      type: string
+      enum:
+        - enabled
+        - disabled
+        - auto_disabled
+        - suspended
+    DeliveryStatus:
+      type: string
+      enum:
+        - pending
+        - retrying
+        - succeeded
+        - exhausted
+        - skipped
+    AttemptOutcome:
+      type: string
+      enum:
+        - succeeded
+        - failed_http
+        - failed_network
+        - failed_timeout
+        - failed_ssrf
+        - admin_blocked
+        - rate_limited
+        - retry_queue_full
+        - skipped
+    TriggerSource:
+      type: string
+      enum:
+        - initial
+        - retry
+        - replay
+        - recover
+    RecoveryJobStatus:
+      type: string
+      enum:
+        - pending
+        - running
+        - completed
+        - failed
+        - canceled
+    MetricsGranularity:
+      type: string
+      default: 1h
+      enum:
+        - 1m
+        - 5m
+        - 15m
+        - 1h
+        - 1d
+    OffsetPagination:
+      allOf:
+        - $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+        - type: object
+          required:
+            - total_count
+    CursorPagination:
+      $ref: ../../type/v1/pagination.yaml#/components/schemas/CursorPagination
+    EventTypeResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - service
+        - name
+        - description
+        - status
+        - latest_schema_version
+        - filterable_attributes
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        service:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        filterable_attributes:
+          type: array
+          items:
+            type: string
+        status:
+          $ref: "#/components/schemas/EventTypeStatus"
+        latest_schema_version:
+          type: integer
+          format: int32
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EventSchemaVersionResource:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - schema
+        - schema_hash
+        - payload_example
+        - status
+        - created_at
+      properties:
+        version:
+          type: integer
+          format: int32
+        schema:
+          type: object
+          additionalProperties: true
+        schema_hash:
+          type: string
+        payload_example:
+          type: object
+          additionalProperties: true
+        status:
+          $ref: "#/components/schemas/EventSchemaStatus"
+        created_at:
+          type: string
+          format: date-time
+    EventTypeDetailResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - service
+        - name
+        - description
+        - status
+        - latest_schema_version
+        - filterable_attributes
+        - schemas
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        service:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        filterable_attributes:
+          type: array
+          items:
+            type: string
+        status:
+          $ref: "#/components/schemas/EventTypeStatus"
+        latest_schema_version:
+          type: integer
+          format: int32
+        schemas:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventSchemaVersionResource"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EventTypeListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventTypeResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    AttributeFilterMap:
+      type: object
+      description: >-
+        Optional flat attribute filter map. Keys must match the event type's declared
+        `filterable_attributes` (at most 16 keys). Different keys are combined with AND; values
+        within the same key are combined with OR (at most 64 values per key).
+      maxProperties: 16
+      additionalProperties:
+        type: array
+        minItems: 1
+        maxItems: 64
+        items:
+          type: string
+          minLength: 1
+          maxLength: 128
+    SubscriptionRule:
+      type: object
+      additionalProperties: false
+      required:
+        - event_pattern
+      properties:
+        event_pattern:
+          type: string
+          minLength: 3
+          maxLength: 128
+          description: >-
+            Exact platform event type name (e.g. `leaflow.matchmaking.match.created`) or
+            single-service wildcard (`leaflow.<service>.*` / `<service>.*`). Bare `*` and
+            resource-level wildcards are rejected. Patterns must be unique within an endpoint.
+        attribute_filters:
+          $ref: "#/components/schemas/AttributeFilterMap"
+    CreateEndpointRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - url
+        - subscriptions
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 256
+        url:
+          type: string
+          minLength: 10
+          maxLength: 2048
+          description: HTTPS destination URL without userinfo, fragment, or raw IP literals.
+        subscriptions:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/SubscriptionRule"
+        rate_limit_rps:
+          type: integer
+          format: int32
+          default: 20
+          minimum: 1
+          maximum: 200
+        max_concurrency:
+          type: integer
+          format: int32
+          default: 5
+          minimum: 1
+          maximum: 32
+    UpdateEndpointRequestBody:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 256
+        url:
+          type: string
+          minLength: 10
+          maxLength: 2048
+        subscriptions:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/SubscriptionRule"
+        rate_limit_rps:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 200
+        max_concurrency:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 32
+    EndpointResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - url
+        - status
+        - subscriptions
+        - rate_limit_rps
+        - max_concurrency
+        - has_previous_secret
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        url:
+          type: string
+        status:
+          $ref: "#/components/schemas/EndpointStatus"
+        subscriptions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SubscriptionRule"
+        rate_limit_rps:
+          type: integer
+          format: int32
+        max_concurrency:
+          type: integer
+          format: int32
+        has_previous_secret:
+          type: boolean
+        previous_secret_expires_at:
+          type: string
+          format: date-time
+        disabled_reason:
+          type: string
+        first_failing_at:
+          type: string
+          format: date-time
+        auto_disabled_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EndpointListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    EndpointWithSecretResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - endpoint
+        - signing_secret
+      properties:
+        endpoint:
+          $ref: "#/components/schemas/EndpointResource"
+        signing_secret:
+          type: string
+          description: Standard Webhooks `whsec_<base64>` secret returned exactly once.
+    RotateSecretRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        grace_period_seconds:
+          type: integer
+          format: int32
+          default: 86400
+          minimum: 0
+          maximum: 604800
+          description: Duration in seconds to keep the previous secret valid; 0 revokes immediately.
+        force:
+          type: boolean
+          default: false
+          description: Override an active grace period from an earlier rotation.
+    TestEndpointResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - message_id
+        - delivered
+        - latency_ms
+      properties:
+        message_id:
+          type: string
+        delivered:
+          type: boolean
+        http_status:
+          type: integer
+          format: int32
+          minimum: 100
+          maximum: 599
+        latency_ms:
+          type: integer
+          format: int32
+          minimum: 0
+        error_code:
+          type: string
+        response_snippet:
+          type: string
+    EventResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - message_id
+        - service
+        - event_type
+        - occurred_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+        service:
+          type: string
+        event_type:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+    EventDetailResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - message_id
+        - service
+        - event_type
+        - schema_version
+        - attributes
+        - envelope
+        - occurred_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+        service:
+          type: string
+        event_type:
+          type: string
+        schema_version:
+          type: integer
+          format: int32
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+        envelope:
+          type: object
+          additionalProperties: true
+        occurred_at:
+          type: string
+          format: date-time
+    EventListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventResource"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+    DeliveryResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - event_id
+        - message_id
+        - endpoint_id
+        - event_type
+        - status
+        - attempt_count
+        - event_occurred_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        event_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+        endpoint_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        attempt_count:
+          type: integer
+          format: int32
+          minimum: 0
+        last_http_status:
+          type: integer
+          format: int32
+          minimum: 100
+          maximum: 599
+        last_error_code:
+          type: string
+        event_occurred_at:
+          type: string
+          format: date-time
+        last_attempted_at:
+          type: string
+          format: date-time
+        next_retry_at:
+          type: string
+          format: date-time
+    DeliveryListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeliveryResource"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+    AttemptResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - delivery_id
+        - event_id
+        - message_id
+        - endpoint_id
+        - event_type
+        - attempt_number
+        - trigger_source
+        - outcome
+        - delivery_status
+        - latency_ms
+        - attempted_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        delivery_id:
+          type: string
+          format: uuid
+        event_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+        endpoint_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+        attempt_number:
+          type: integer
+          format: int32
+          minimum: 0
+        trigger_source:
+          $ref: "#/components/schemas/TriggerSource"
+        outcome:
+          $ref: "#/components/schemas/AttemptOutcome"
+        delivery_status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        http_status:
+          type: integer
+          format: int32
+          minimum: 100
+          maximum: 599
+        latency_ms:
+          type: integer
+          format: int32
+          minimum: 0
+        error_code:
+          type: string
+        response_snippet:
+          type: string
+        next_retry_at:
+          type: string
+          format: date-time
+        attempted_at:
+          type: string
+          format: date-time
+    AttemptListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttemptResource"
+        pagination:
+          $ref: "#/components/schemas/CursorPagination"
+    ReplayEventRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        regenerate_message_id:
+          type: boolean
+          default: false
+          description: Generate a fresh `webhook-id` and body `id` when debugging deduplicating receivers.
+    ReplayEventResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - delivery_id
+        - message_id
+      properties:
+        delivery_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+    RecoverEndpointRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        max_events:
+          type: integer
+          format: int32
+          default: 50000
+          minimum: 1
+          maximum: 50000
+    RecoveryJobResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - endpoint_id
+        - from_time
+        - to_time
+        - status
+        - enqueued_count
+        - max_events
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+        from_time:
+          type: string
+          format: date-time
+        to_time:
+          type: string
+          format: date-time
+        status:
+          $ref: "#/components/schemas/RecoveryJobStatus"
+        enqueued_count:
+          type: integer
+          format: int32
+        max_events:
+          type: integer
+          format: int32
+        error_message:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    RecoveryJobListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecoveryJobResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    MetricsSummaryResource:
+      type: object
+      additionalProperties: false
+      required:
+        - attempts_total
+        - succeeded_count
+        - failed_count
+        - exhausted_count
+        - success_rate
+        - latency_p50_ms
+        - latency_p95_ms
+        - latency_p99_ms
+      properties:
+        attempts_total:
+          type: integer
+          format: int64
+        succeeded_count:
+          type: integer
+          format: int64
+        failed_count:
+          type: integer
+          format: int64
+        exhausted_count:
+          type: integer
+          format: int64
+        success_rate:
+          type: number
+          format: double
+        latency_p50_ms:
+          type: number
+          format: double
+        latency_p95_ms:
+          type: number
+          format: double
+        latency_p99_ms:
+          type: number
+          format: double
+    MetricsBucketResource:
+      type: object
+      additionalProperties: false
+      required:
+        - bucket
+        - attempts_total
+        - succeeded_count
+        - failed_count
+        - exhausted_count
+        - latency_p50_ms
+        - latency_p95_ms
+        - latency_p99_ms
+      properties:
+        bucket:
+          type: string
+          format: date-time
+        attempts_total:
+          type: integer
+          format: int64
+        succeeded_count:
+          type: integer
+          format: int64
+        failed_count:
+          type: integer
+          format: int64
+        exhausted_count:
+          type: integer
+          format: int64
+        latency_p50_ms:
+          type: number
+          format: double
+        latency_p95_ms:
+          type: number
+          format: double
+        latency_p99_ms:
+          type: number
+          format: double
+    MetricsTimeseriesResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - buckets
+      properties:
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricsBucketResource"

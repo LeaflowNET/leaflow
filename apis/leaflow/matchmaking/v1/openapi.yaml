@@ -23,7 +23,7 @@ info:
     2. **Author and test rules**: start from `GET /api/v1/rule-templates`, validate drafts with `POST /api/v1/profiles:validate`, dry-run sample lobbies with `POST /api/v1/profiles:simulate`, and publish an immutable version via `POST /api/v1/profiles`.
     3. **Configure a queue** via `POST /api/v1/queues`, binding `active_profile_id` (and optionally a `canary_profile_id` for percentage or partition-based rollout) plus `assignment_policy`, `attribute_schema`, and timeouts.
     4. **Match players**: submit solo or party tickets via `POST /api/v1/tickets` (optionally into up to 8 queues simultaneously).
-    5. **Consume lifecycle events** over SSE, WebSocket, or signed outbound webhooks (`EventSinks`).
+    5. **Consume lifecycle events** over SSE, WebSocket, or the platform Webhooks service (`https://webhooks.leaflow.cloud`).
     6. **Ready check & game-server assignment**: when configured, confirm player readiness with `POST /api/v1/tickets/{ticketId}:accept`, then attach game-server connection info via `POST /api/v1/matches/{matchId}:assign` (or return players to the queue with priority boost via `:abort`).
     7. **Backfill open slots**: let automatic backfill open sessions for partial matches or manage manual backfills via `/api/v1/backfills`.
 
@@ -41,10 +41,10 @@ info:
 
     ## Outbound Webhooks
 
-    Configure webhook subscriptions under `/api/v1/event-sinks` using exact event names, prefix wildcards (such as `match.*`), or `*`.
-    Every delivery includes `X-Leaflow-Event-Id`, `X-Leaflow-Event-Type`, `X-Leaflow-Timestamp` (Unix seconds), and
-    `X-Leaflow-Signature` computed as `v1=<hex(HMAC-SHA256(signing_secret, "<timestamp>.<body>"))>`.
-    Verify signatures using constant-time comparison and enforce a timestamp tolerance window.
+    Matchmaking lifecycle events are published to the unified Leaflow Webhooks platform (`https://webhooks.leaflow.cloud`)
+    under canonical names `leaflow.matchmaking.<resource>.<action>` (subscribe to `leaflow.matchmaking.*` or specific event types,
+    optionally scoped by `attribute_filters.queue_id`). Deliveries follow Standard Webhooks 1.0 (`webhook-id`, `webhook-timestamp`,
+    `webhook-signature` with `whsec_<base64>` keys and `v1,<base64>` signatures).
 
     ## Error Reasons
 
@@ -53,7 +53,7 @@ info:
     - Queues & Profiles: `MATCHMAKING_QUEUE_NOT_FOUND` (404), `MATCHMAKING_QUEUE_ALREADY_EXISTS` (409), `MATCHMAKING_QUEUE_NOT_ACCEPTING` (409), `MATCHMAKING_QUEUE_NOT_EMPTY` (409), `MATCHMAKING_QUEUE_QUOTA_EXCEEDED` (409), `MATCHMAKING_PROFILE_NOT_FOUND` (404), `MATCHMAKING_PROFILE_INVALID` (400).
     - Tickets: `MATCHMAKING_TICKET_NOT_FOUND` (404), `MATCHMAKING_TICKET_NOT_CANCELLABLE` (409), `MATCHMAKING_ENTITY_ALREADY_QUEUED` (409, includes `metadata.existing_ticket_id`), `MATCHMAKING_ACTIVE_TICKET_QUOTA_EXCEEDED` (409).
     - Matches & Acceptance: `MATCHMAKING_MATCH_NOT_FOUND` (404), `MATCHMAKING_MATCH_INVALID_STATE` (409), `MATCHMAKING_MATCH_CLAIM_CONFLICT` (409), `MATCHMAKING_ACCEPTANCE_INVALID` (400).
-    - Backfills & Event Sinks: `MATCHMAKING_BACKFILL_NOT_FOUND` (404), `MATCHMAKING_BACKFILL_INVALID` (400), `MATCHMAKING_BACKFILL_VERSION_CONFLICT` (409), `MATCHMAKING_BACKFILL_INVALID_STATE` (409), `MATCHMAKING_EVENT_SINK_NOT_FOUND` (404), `MATCHMAKING_EVENT_SINK_ALREADY_EXISTS` (409).
+    - Backfills: `MATCHMAKING_BACKFILL_NOT_FOUND` (404), `MATCHMAKING_BACKFILL_INVALID` (400), `MATCHMAKING_BACKFILL_VERSION_CONFLICT` (409), `MATCHMAKING_BACKFILL_INVALID_STATE` (409).
     - Analytics: `MATCHMAKING_ANALYTICS_QUERY_INVALID` (400), `MATCHMAKING_ANALYTICS_UNAVAILABLE` (503).
 servers:
   - url: https://matchmaking.leaflow.cloud
@@ -67,8 +67,6 @@ tags:
     description: Queue configuration, attribute schema evolution, canary routing, and assignment policies.
   - name: Profiles
     description: Immutable versioned match profiles, built-in rule templates, static validation, and offline simulation.
-  - name: EventSinks
-    description: Outbound webhook event subscriptions with managed HMAC signing secrets and delivery testing.
   - name: Tickets
     description: Idempotent ticket submission, batch lookup, cancellation, and ready-check acceptance.
   - name: Matches
@@ -354,129 +352,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SimulateProfileResponse"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-
-  /api/v1/event-sinks:
-    get:
-      operationId: list-event-sinks
-      tags: [EventSinks]
-      summary: List event sinks
-      description: Lists configured outbound webhook event sinks in the current project. Signing secrets are never returned by list or get operations.
-      parameters:
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EventSinkList"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-    post:
-      operationId: create-event-sink
-      tags: [EventSinks]
-      summary: Create an event sink
-      description: Creates a webhook event sink and generates a unique HMAC-SHA256 signing secret returned once in the response.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateEventSinkRequest"
-      responses:
-        "201":
-          description: Created
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EventSinkWithSecret"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-
-  /api/v1/event-sinks/{sinkId}:
-    parameters:
-      - $ref: "#/components/parameters/SinkId"
-    get:
-      operationId: get-event-sink
-      tags: [EventSinks]
-      summary: Get an event sink
-      description: Returns metadata and event filters for a single webhook event sink without exposing its signing secret.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EventSink"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-    patch:
-      operationId: update-event-sink
-      tags: [EventSinks]
-      summary: Update an event sink
-      description: Updates the name, subscribed queues, target URL, event type filters, or enabled state of an existing webhook event sink.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateEventSinkRequest"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EventSink"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-    delete:
-      operationId: delete-event-sink
-      tags: [EventSinks]
-      summary: Delete an event sink
-      description: Permanently removes a webhook event sink and stops further deliveries to its endpoint.
-      responses:
-        "204":
-          description: No Content
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-
-  /api/v1/event-sinks/{sinkId}:rotateSecret:
-    parameters:
-      - $ref: "#/components/parameters/SinkId"
-    post:
-      operationId: rotate-event-sink-secret
-      tags: [EventSinks]
-      summary: Rotate an event sink signing secret
-      description: Replaces the HMAC-SHA256 signing secret for this webhook immediately. The new secret is returned once and cannot be retrieved again.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EventSinkWithSecret"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-
-  /api/v1/event-sinks/{sinkId}:test:
-    parameters:
-      - $ref: "#/components/parameters/SinkId"
-    post:
-      operationId: test-event-sink
-      tags: [EventSinks]
-      summary: Send a test webhook delivery
-      description: Sends a signed synthetic `sink.test` event to the configured endpoint and reports HTTP status and latency.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/TestEventSinkResponse"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 
@@ -1087,14 +962,6 @@ components:
       in: path
       required: true
       description: MatchProfile UUID.
-      schema:
-        type: string
-        format: uuid
-    SinkId:
-      name: sinkId
-      in: path
-      required: true
-      description: EventSink UUID.
       schema:
         type: string
         format: uuid
@@ -2276,137 +2143,6 @@ components:
         compute_us:
           type: integer
           format: int64
-
-    EventSink:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - project_id
-        - name
-        - type
-        - queue_ids
-        - endpoint
-        - event_types
-        - enabled
-        - created_at
-        - updated_at
-      properties:
-        id:
-          type: string
-          format: uuid
-        project_id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        type:
-          type: string
-          enum: [webhook]
-        queue_ids:
-          type: array
-          items:
-            type: string
-        endpoint:
-          type: string
-        event_types:
-          type: array
-          items:
-            type: string
-        enabled:
-          type: boolean
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-
-    EventSinkWithSecret:
-      type: object
-      additionalProperties: false
-      required: [sink, signing_secret]
-      properties:
-        sink:
-          $ref: "#/components/schemas/EventSink"
-        signing_secret:
-          type: string
-          description: Generated HMAC-SHA256 signing secret returned once; store securely to verify `X-Leaflow-Signature`.
-
-    EventSinkList:
-      type: object
-      additionalProperties: false
-      required: [items, pagination]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/EventSink"
-        pagination:
-          $ref: "#/components/schemas/OffsetPagination"
-
-    CreateEventSinkRequest:
-      type: object
-      additionalProperties: false
-      required: [name, endpoint, event_types]
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 64
-        queue_ids:
-          type: array
-          items:
-            type: string
-        endpoint:
-          type: string
-          maxLength: 1024
-        event_types:
-          type: array
-          minItems: 1
-          items:
-            type: string
-        enabled:
-          type: boolean
-
-    UpdateEventSinkRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 64
-        queue_ids:
-          type: array
-          items:
-            type: string
-        endpoint:
-          type: string
-          maxLength: 1024
-        event_types:
-          type: array
-          minItems: 1
-          items:
-            type: string
-        enabled:
-          type: boolean
-
-    TestEventSinkResponse:
-      type: object
-      additionalProperties: false
-      required: [delivered, status_code, latency_ms]
-      properties:
-        delivered:
-          type: boolean
-        status_code:
-          type: integer
-          format: int32
-        latency_ms:
-          type: integer
-          format: int64
-        error:
-          type: string
 
     RegionQoS:
       type: object
