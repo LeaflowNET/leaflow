@@ -1,0 +1,536 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Object Store API
+  version: 1.0.0
+  description: |-
+    Project-scoped tenant REST API for Leaflow Object Store (S3-compatible object storage).
+
+    - Project identity comes solely from the verified IAM scoped token; paths never carry `project_id`.
+    - Canonical region metadata lives in L0 Location (`region_`); regional commercial availability and pricing live in Billing.
+    - PrivateLink endpoints are managed in Fabric (`ple_`); buckets reference `net_` and `ple_` TypeIDs for access restriction.
+servers:
+  - url: https://objectstorage.leaflow.cloud
+security:
+  - bearerAuth: []
+tags:
+  - name: Buckets
+    description: Globally unique S3-compatible buckets scoped to a project and region
+  - name: AccessKeys
+    description: Multi-region S3 access keys scoped to a project
+paths:
+  /api/v1/buckets:
+    get:
+      summary: List buckets
+      description: Lists buckets in the current project, ordered by created_at descending.
+      operationId: list-buckets
+      tags:
+        - Buckets
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional canonical Region TypeID filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+        - name: status
+          in: query
+          description: Optional bucket status filter.
+          schema:
+            $ref: "#/components/schemas/BucketStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BucketListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a bucket
+      description: Creates a globally unique bucket in the specified region for the current project.
+      operationId: create-bucket
+      tags:
+        - Buckets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBucketRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BucketResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/buckets/{bucketId}:
+    get:
+      summary: Get a bucket
+      description: Returns a single bucket in the current project.
+      operationId: get-bucket
+      tags:
+        - Buckets
+      parameters:
+        - name: bucketId
+          in: path
+          required: true
+          description: Bucket TypeID.
+          schema:
+            $ref: "#/components/schemas/BucketId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BucketResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update bucket settings
+      description: Updates bucket access and versioning settings in the current project.
+      operationId: update-bucket
+      tags:
+        - Buckets
+      parameters:
+        - name: bucketId
+          in: path
+          required: true
+          description: Bucket TypeID.
+          schema:
+            $ref: "#/components/schemas/BucketId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBucketRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BucketResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a bucket
+      description: Marks an empty bucket for deletion in the current project.
+      operationId: delete-bucket
+      tags:
+        - Buckets
+      parameters:
+        - name: bucketId
+          in: path
+          required: true
+          description: Bucket TypeID.
+          schema:
+            $ref: "#/components/schemas/BucketId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/access-keys:
+    get:
+      summary: List access keys
+      description: Lists multi-region S3 access keys belonging to the current project. Secret keys are never returned after creation.
+      operationId: list-access-keys
+      tags:
+        - AccessKeys
+      parameters:
+        - name: status
+          in: query
+          description: Optional access key status filter.
+          schema:
+            $ref: "#/components/schemas/AccessKeyStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create an access key
+      description: Creates a new multi-region S3 access key for the current project. The plaintext secret_access_key is returned only once in this response.
+      operationId: create-access-key
+      tags:
+        - AccessKeys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccessKeyRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedAccessKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/access-keys/{accessKeyId}:
+    get:
+      summary: Get an access key
+      description: Returns metadata for a single S3 access key without exposing the secret key.
+      operationId: get-access-key
+      tags:
+        - AccessKeys
+      parameters:
+        - name: accessKeyId
+          in: path
+          required: true
+          description: Access key TypeID.
+          schema:
+            $ref: "#/components/schemas/AccessKeyId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update an access key
+      description: Updates the display name, description, or active/disabled state of an access key.
+      operationId: update-access-key
+      tags:
+        - AccessKeys
+      parameters:
+        - name: accessKeyId
+          in: path
+          required: true
+          description: Access key TypeID.
+          schema:
+            $ref: "#/components/schemas/AccessKeyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccessKeyRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete an access key
+      description: Revokes and deletes an access key across all regions.
+      operationId: delete-access-key
+      tags:
+        - AccessKeys
+      parameters:
+        - name: accessKeyId
+          in: path
+          required: true
+          description: Access key TypeID.
+          schema:
+            $ref: "#/components/schemas/AccessKeyId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  schemas:
+    RegionId:
+      description: Canonical Region TypeID from Location. UUID text is not accepted.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^region_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    BucketId:
+      description: Object Store Bucket TypeID. UUID text is not accepted.
+      type: string
+      minLength: 30
+      maxLength: 30
+      pattern: ^bkt_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    AccessKeyId:
+      description: Object Store AccessKey TypeID. UUID text is not accepted.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^obskey_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    NetworkId:
+      description: Canonical Fabric Network TypeID. UUID text is not accepted.
+      type: string
+      minLength: 30
+      maxLength: 30
+      pattern: ^net_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    PrivateEndpointId:
+      description: Canonical PrivateLink Endpoint TypeID from Fabric. UUID text is not accepted.
+      type: string
+      minLength: 30
+      maxLength: 30
+      pattern: ^ple_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    StorageClass:
+      type: string
+      enum:
+        - standard
+        - infrequent_access
+        - archive
+    BucketStatus:
+      type: string
+      enum:
+        - creating
+        - active
+        - deleting
+        - error
+    AccessKeyStatus:
+      type: string
+      enum:
+        - active
+        - disabled
+    CreateBucketRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - name
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        name:
+          type: string
+          minLength: 3
+          maxLength: 63
+        storage_class:
+          $ref: "#/components/schemas/StorageClass"
+        versioning_enabled:
+          type: boolean
+        public_read:
+          type: boolean
+        allowed_network_ids:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/NetworkId"
+        allowed_private_endpoint_ids:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/PrivateEndpointId"
+    UpdateBucketRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        storage_class:
+          $ref: "#/components/schemas/StorageClass"
+        versioning_enabled:
+          type: boolean
+        public_read:
+          type: boolean
+        allowed_network_ids:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/NetworkId"
+        allowed_private_endpoint_ids:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/PrivateEndpointId"
+    BucketResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - region_id
+        - region_code
+        - name
+        - storage_class
+        - public_endpoint
+        - status
+        - versioning_enabled
+        - public_read
+        - allowed_network_ids
+        - allowed_private_endpoint_ids
+        - object_count
+        - size_bytes
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/BucketId"
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        region_code:
+          type: string
+        name:
+          type: string
+        storage_class:
+          $ref: "#/components/schemas/StorageClass"
+        public_endpoint:
+          type: string
+        status:
+          $ref: "#/components/schemas/BucketStatus"
+        versioning_enabled:
+          type: boolean
+        public_read:
+          type: boolean
+        allowed_network_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/NetworkId"
+        allowed_private_endpoint_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/PrivateEndpointId"
+        object_count:
+          type: integer
+          format: int64
+          minimum: 0
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        storage_sampled_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateAccessKeyRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+    UpdateAccessKeyRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+        status:
+          $ref: "#/components/schemas/AccessKeyStatus"
+    AccessKeyResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - access_key_id
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/AccessKeyId"
+        name:
+          type: string
+        description:
+          type: string
+        access_key_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/AccessKeyStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreatedAccessKeyResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - access_key_id
+        - secret_access_key
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/AccessKeyId"
+        name:
+          type: string
+        description:
+          type: string
+        access_key_id:
+          type: string
+        secret_access_key:
+          type: string
+        status:
+          $ref: "#/components/schemas/AccessKeyStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    OffsetPagination:
+      allOf:
+        - $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+        - type: object
+          required:
+            - total_count
+    BucketListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BucketResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    AccessKeyListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessKeyResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"

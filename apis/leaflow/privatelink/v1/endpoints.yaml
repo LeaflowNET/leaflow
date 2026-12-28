@@ -1,0 +1,293 @@
+paths:
+  /api/v1/endpoints:
+    get:
+      operationId: list-endpoints
+      summary: List endpoints
+      description: |-
+        Lists private endpoints in this project, including both user-managed endpoints and read-only endpoints
+        stewarded by platform controllers (`controller_type != null`). Filters combine with AND.
+      tags:
+        - endpoints
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only endpoints in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: network_id
+          in: query
+          required: false
+          description: Only endpoints in this network.
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+        - name: subnet_id
+          in: query
+          required: false
+          description: Only endpoints in this subnet.
+          schema:
+            $ref: ./common.yaml#/components/schemas/SubnetId
+        - name: service_id
+          in: query
+          required: false
+          description: Only endpoints connected to this service.
+          schema:
+            $ref: ./common.yaml#/components/schemas/ServiceId
+        - name: status
+          in: query
+          required: false
+          description: Only endpoints currently in this lifecycle status.
+          schema:
+            $ref: "#/components/schemas/EndpointStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-endpoint
+      summary: Create an endpoint
+      description: |-
+        Creates a private endpoint inside a network subnet connected to a service in the same region.
+
+        The endpoint allocates a dedicated private IPv4 address (`address`) within `subnet_id` and exposes the target
+        service's TCP ports privately inside the network without traversing the public internet.
+      tags:
+        - endpoints
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEndpointRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Endpoint"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/endpoints/{endpointId}:
+    parameters:
+      - name: endpointId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/EndpointId
+    get:
+      operationId: get-endpoint
+      summary: Retrieve an endpoint
+      description: Returns an endpoint in this project.
+      tags:
+        - endpoints
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Endpoint"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-endpoint
+      summary: Update an endpoint
+      description: |-
+        Updates descriptive metadata (`name`, `description`, `labels`) only. Refused with 409
+        `PRIVATELINK_ENDPOINT_CONTROLLED` while stewarded by another platform service (`controller_type != null`).
+      tags:
+        - endpoints
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateEndpointRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Endpoint"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-endpoint
+      summary: Delete an endpoint
+      description: |-
+        Deletes the endpoint and releases its private IPv4 address back to the subnet.
+
+        Refused with 409 `PRIVATELINK_ENDPOINT_CONTROLLED` while stewarded by another platform service
+        (`controller_type != null`).
+      tags:
+        - endpoints
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    EndpointStatus:
+      description: |-
+        `pending` while initializing, `available` when ready to accept traffic, `error` if provisioning failed
+        (delete it and create another), and `deleted` once removed.
+      type: string
+      enum:
+        - pending
+        - available
+        - error
+        - deleted
+    EndpointListener:
+      description: One TCP port exposed on an endpoint's private IPv4 address.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/EndpointListenerId
+        name:
+          type: string
+        protocol:
+          $ref: ./common.yaml#/components/schemas/Protocol
+        port:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 65535
+      required:
+        - id
+        - name
+        - protocol
+        - port
+      additionalProperties: false
+    Endpoint:
+      description: A private network endpoint connecting a subnet to a platform service over a private IPv4 address.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/EndpointId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        subnet_id:
+          $ref: ./common.yaml#/components/schemas/SubnetId
+        service_id:
+          description: Target service identifier; null for dedicated platform-managed endpoints.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/ServiceId
+            - type: "null"
+        name:
+          type: string
+        description:
+          type: string
+        address:
+          description: Private IPv4 address allocated in `subnet_id`; null until provisioned.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
+            - type: "null"
+        listeners:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointListener"
+        controller_type:
+          description: Platform controller type stewarding this endpoint's lifecycle; null when user-controlled. Non-null blocks direct mutation with 409 `PRIVATELINK_ENDPOINT_CONTROLLED`.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        status:
+          $ref: "#/components/schemas/EndpointStatus"
+        last_error:
+          description: Diagnostic error detail when `status` is `error`; empty string otherwise.
+          type: string
+          readOnly: true
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - network_id
+        - subnet_id
+        - service_id
+        - name
+        - description
+        - address
+        - listeners
+        - controller_type
+        - controller_id
+        - status
+        - last_error
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    EndpointListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Endpoint"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateEndpointRequestBody:
+      type: object
+      properties:
+        subnet_id:
+          $ref: ./common.yaml#/components/schemas/SubnetId
+        service_id:
+          $ref: ./common.yaml#/components/schemas/ServiceId
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - subnet_id
+        - service_id
+      additionalProperties: false
+    UpdateEndpointRequestBody:
+      description: Descriptive fields of an endpoint; at least one must be provided.
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 255
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
