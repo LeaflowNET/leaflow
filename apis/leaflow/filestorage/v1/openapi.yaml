@@ -1,0 +1,666 @@
+openapi: 3.2.1
+info:
+  title: Leaflow File Store API
+  version: 1.0.0
+  description: |-
+    Project-scoped tenant REST API for Leaflow File Store (elastic shared NFSv4.1 file systems
+    with private VPC mount targets and POSIX access points).
+
+    - Project identity comes solely from the verified IAM scoped token; paths never carry `project_id`.
+    - Canonical region metadata lives in L0 Location (`region_`); this API does not duplicate a region catalog.
+    - Private mount targets are provisioned via PrivateLink (`net_`, `subnet_`).
+servers:
+  - url: https://filestorage.leaflow.cloud
+security:
+  - bearerAuth: []
+tags:
+  - name: FileSystems
+    description: Elastic shared NFSv4.1 file systems
+  - name: MountTargets
+    description: Private VPC subnet mount targets for a file system
+  - name: AccessPoints
+    description: Isolated POSIX directory entry points inside a file system
+paths:
+  /api/v1/file-systems:
+    get:
+      summary: List file systems
+      description: Lists file systems in the current project, ordered by created_at descending.
+      operationId: list-file-systems
+      tags:
+        - FileSystems
+      parameters:
+        - name: region_id
+          in: query
+          description: Optional canonical Location Region TypeID filter.
+          schema:
+            $ref: "#/components/schemas/RegionId"
+        - name: status
+          in: query
+          description: Optional status filter.
+          schema:
+            $ref: "#/components/schemas/FileSystemStatus"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileSystemListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a file system
+      description: Creates a new shared NFSv4.1 file system in the selected Location region.
+      operationId: create-file-system
+      tags:
+        - FileSystems
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFileSystemRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileSystemResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/file-systems/{fileSystemId}:
+    get:
+      summary: Get a file system
+      description: Returns a single file system in the current project.
+      operationId: get-file-system
+      tags:
+        - FileSystems
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileSystemResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      summary: Update a file system
+      description: Updates display metadata or expands the storage quota of a file system.
+      operationId: update-file-system
+      tags:
+        - FileSystems
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFileSystemRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileSystemResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a file system
+      description: Requests asynchronous deletion of a file system after all mount targets are removed.
+      operationId: delete-file-system
+      tags:
+        - FileSystems
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/file-systems/{fileSystemId}/mount-targets:
+    get:
+      summary: List mount targets
+      description: Lists VPC subnet mount targets attached to a file system.
+      operationId: list-mount-targets
+      tags:
+        - MountTargets
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountTargetListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create a mount target
+      description: Exposes the file system inside a tenant subnet on a private IPv4 address over NFSv4.1.
+      operationId: create-mount-target
+      tags:
+        - MountTargets
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMountTargetRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountTargetResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/file-systems/{fileSystemId}/mount-targets/{mountTargetId}:
+    get:
+      summary: Get a mount target
+      description: Returns a single mount target for the file system.
+      operationId: get-mount-target
+      tags:
+        - MountTargets
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+        - name: mountTargetId
+          in: path
+          required: true
+          description: Mount target TypeID.
+          schema:
+            $ref: "#/components/schemas/MountTargetId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MountTargetResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete a mount target
+      description: Detaches the file system from the tenant subnet and releases its PrivateLink endpoint.
+      operationId: delete-mount-target
+      tags:
+        - MountTargets
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+        - name: mountTargetId
+          in: path
+          required: true
+          description: Mount target TypeID.
+          schema:
+            $ref: "#/components/schemas/MountTargetId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/file-systems/{fileSystemId}/access-points:
+    get:
+      summary: List access points
+      description: Lists POSIX access points defined inside a file system.
+      operationId: list-access-points
+      tags:
+        - AccessPoints
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessPointListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      summary: Create an access point
+      description: Creates an isolated subdirectory access point with enforced POSIX UID/GID mapping.
+      operationId: create-access-point
+      tags:
+        - AccessPoints
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccessPointRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessPointResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/file-systems/{fileSystemId}/access-points/{accessPointId}:
+    get:
+      summary: Get an access point
+      description: Returns a single access point belonging to a file system.
+      operationId: get-access-point
+      tags:
+        - AccessPoints
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+        - name: accessPointId
+          in: path
+          required: true
+          description: Access point TypeID.
+          schema:
+            $ref: "#/components/schemas/AccessPointId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessPointResource"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      summary: Delete an access point
+      description: Removes an access point definition from the file system.
+      operationId: delete-access-point
+      tags:
+        - AccessPoints
+      parameters:
+        - name: fileSystemId
+          in: path
+          required: true
+          description: File system TypeID.
+          schema:
+            $ref: "#/components/schemas/FileSystemId"
+        - name: accessPointId
+          in: path
+          required: true
+          description: Access point TypeID.
+          schema:
+            $ref: "#/components/schemas/AccessPointId"
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    bearerAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  schemas:
+    RegionId:
+      description: Canonical Region TypeID from Location. UUID text is not accepted.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^region_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    FileSystemId:
+      description: File Store file system TypeID. UUID text is not accepted.
+      type: string
+      minLength: 29
+      maxLength: 29
+      pattern: ^fs_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    MountTargetId:
+      description: File Store mount target TypeID. UUID text is not accepted.
+      type: string
+      minLength: 31
+      maxLength: 31
+      pattern: ^fsmt_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    AccessPointId:
+      description: File Store access point TypeID. UUID text is not accepted.
+      type: string
+      minLength: 31
+      maxLength: 31
+      pattern: ^fsap_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    NetworkId:
+      description: Canonical Fabric network TypeID.
+      type: string
+      minLength: 30
+      maxLength: 30
+      pattern: ^net_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    SubnetId:
+      description: Canonical Fabric subnet TypeID.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^subnet_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    FileSystemStatus:
+      type: string
+      enum:
+        - creating
+        - available
+        - updating
+        - deleting
+        - error
+    MountTargetStatus:
+      type: string
+      enum:
+        - creating
+        - available
+        - updating
+        - deleting
+        - error
+    AccessPointStatus:
+      type: string
+      enum:
+        - creating
+        - available
+        - deleting
+    CreateFileSystemRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - region_id
+        - name
+        - quota_gib
+      properties:
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        quota_gib:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65536
+        root_export_enabled:
+          type: boolean
+          description: Whether the root path "/" is exported in addition to access points. Defaults to true; set false to enforce access-point-only mounts.
+    UpdateFileSystemRequestBody:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        quota_gib:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 65536
+    FileSystemResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - region_id
+        - name
+        - description
+        - protocol
+        - quota_bytes
+        - used_bytes
+        - root_export_enabled
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/FileSystemId"
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        name:
+          type: string
+        description:
+          type: string
+        protocol:
+          type: string
+          enum:
+            - nfs41
+        quota_bytes:
+          type: integer
+          format: int64
+        used_bytes:
+          type: integer
+          format: int64
+        root_export_enabled:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/FileSystemStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    FileSystemListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileSystemResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    CreateMountTargetRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - subnet_id
+      properties:
+        subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+    MountTargetResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - file_system_id
+        - region_id
+        - subnet_id
+        - port
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/MountTargetId"
+        file_system_id:
+          $ref: "#/components/schemas/FileSystemId"
+        region_id:
+          $ref: "#/components/schemas/RegionId"
+        network_id:
+          oneOf:
+            - $ref: "#/components/schemas/NetworkId"
+            - type: "null"
+        subnet_id:
+          $ref: "#/components/schemas/SubnetId"
+        ip_address:
+          type:
+            - string
+            - "null"
+        port:
+          type: integer
+          format: int32
+        mount_command:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/MountTargetStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    MountTargetListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MountTargetResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    CreateAccessPointRequestBody:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - root_directory
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        root_directory:
+          type: string
+          minLength: 1
+          maxLength: 256
+        posix_uid:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967294
+        posix_gid:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967294
+        creation_mode:
+          type: string
+          pattern: "^0?[0-7]{3}$"
+    AccessPointResource:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - file_system_id
+        - name
+        - root_directory
+        - posix_uid
+        - posix_gid
+        - creation_mode
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: "#/components/schemas/AccessPointId"
+        file_system_id:
+          $ref: "#/components/schemas/FileSystemId"
+        name:
+          type: string
+        root_directory:
+          type: string
+        posix_uid:
+          type: integer
+          format: int64
+        posix_gid:
+          type: integer
+          format: int64
+        creation_mode:
+          type: string
+        status:
+          $ref: "#/components/schemas/AccessPointStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    AccessPointListResponseBody:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - pagination
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessPointResource"
+        pagination:
+          $ref: "#/components/schemas/OffsetPagination"
+    OffsetPagination:
+      allOf:
+        - $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+        - type: object
+          required:
+            - total_count

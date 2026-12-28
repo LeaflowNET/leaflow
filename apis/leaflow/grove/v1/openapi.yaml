@@ -11,15 +11,15 @@ info:
 
     Tenant endpoints carry an IAM project-scoped token (`ScopedToken`). Project identity is
     derived strictly from the verified token and never appears in the URL path or headers.
-    Read-only catalog endpoints (`/api/v1/regions`, `/api/v1/kubernetes-versions`,
-    `/api/v1/node-specs`) accept unauthenticated requests for pre-sign-in configuration.
+    Read-only catalog endpoints (`/api/v1/capabilities`, `/api/v1/kubernetes-versions`,
+    `/api/v1/pricing`) accept unauthenticated requests for pre-sign-in configuration.
 
     ## Conventions
 
     - **Identifiers.** Grove resources use fixed TypeID prefixes (`gcls_`, `gnp_`, `gnode_`,
-      `gvol_`, `gaddon_`, `gevt_`, `gver_`, `gspec_`). Platform references use canonical TypeIDs
-      (`region_`, `zone_`, `net_`, `subnet_`, `sg_`, `ins_`, `vol_`, `voltype_`). Project IDs
-      remain UUIDs.
+      `gvol_`, `gaddon_`, `gevt_`, `gver_`). Platform references use canonical TypeIDs
+      (`region_`, `zone_`, `net_`, `subnet_`, `sg_`, `instype_`, `ins_`, `vol_`, `voltype_`).
+      Project IDs remain UUIDs.
     - **Async Operations.** Custom actions use `POST /api/v1/<collection>/{id}:<action>` and
       return `202 Accepted` while running asynchronously. Concurrent conflicting mutations
       fail with `409 GROVE_RESOURCE_BUSY`.
@@ -29,7 +29,7 @@ security:
   - bearerAuth: []
 tags:
   - name: catalog
-    description: Read-only regional availability, Kubernetes version matrix, and node specs.
+    description: Read-only regional capabilities, Kubernetes version matrix, and control-plane pricing.
   - name: enablement
     description: Project service enablement and effective regional quotas.
   - name: clusters
@@ -41,11 +41,11 @@ tags:
   - name: addons
     description: Managed cluster addons.
 paths:
-  /api/v1/regions:
+  /api/v1/capabilities:
     get:
-      summary: List available Grove regions
-      description: Returns regions where Leaflow Grove is available for cluster creation.
-      operationId: list-regions
+      summary: List regional Grove capabilities
+      description: Returns regions where Leaflow Grove is enabled, enriched with regional defaults and wildcard API domain.
+      operationId: list-capabilities
       tags:
         - catalog
       security: []
@@ -58,7 +58,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RegionListResponseBody"
+                $ref: "#/components/schemas/CapabilityListResponseBody"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 
@@ -73,7 +73,7 @@ paths:
       parameters:
         - name: region_id
           in: query
-          description: Optional Compute region TypeID (`region_...`) filter.
+          description: Optional region TypeID (`region_...`) filter.
           schema:
             $ref: "#/components/schemas/RegionId"
         - name: support_status
@@ -93,46 +93,10 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
 
-  /api/v1/node-specs:
-    get:
-      summary: List sellable worker node specs
-      description: Lists public worker node specifications available in a region or availability zone.
-      operationId: list-node-specs
-      tags:
-        - catalog
-      security: []
-      parameters:
-        - name: region_id
-          in: query
-          description: Optional Compute region TypeID (`region_...`) filter.
-          schema:
-            $ref: "#/components/schemas/RegionId"
-        - name: availability_zone_id
-          in: query
-          description: Optional Compute availability zone TypeID (`zone_...`) filter.
-          schema:
-            $ref: "#/components/schemas/AvailabilityZoneId"
-        - name: category
-          in: query
-          description: Optional hardware category filter.
-          schema:
-            $ref: "#/components/schemas/NodeSpecCategory"
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
-        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/NodeSpecListResponseBody"
-        default:
-          $ref: ../../type/v1/error.yaml#/components/responses/Error
-
   /api/v1/pricing:
     get:
-      summary: Get active regional pay-as-you-go pricing
-      description: Returns active published Billing rate card unit prices for Leaflow Grove control planes, worker node specs, and CSI volume types.
+      summary: Get active regional pay-as-you-go control-plane pricing
+      description: Returns active published control-plane unit prices for Leaflow Grove. Worker instances, persistent volumes, snapshots, and load balancers are billed directly by Compute, Block Storage, and Fabric respectively.
       operationId: get-pricing
       tags:
         - catalog
@@ -140,7 +104,7 @@ paths:
       parameters:
         - name: region_id
           in: query
-          description: Optional Compute region TypeID (`region_...`) filter.
+          description: Optional region TypeID (`region_...`) filter.
           schema:
             $ref: "#/components/schemas/RegionId"
         - name: currency
@@ -1096,9 +1060,9 @@ components:
     KubernetesVersionId:
       type: string
       pattern: "^gver_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-    NodeSpecId:
+    InstanceTypeId:
       type: string
-      pattern: "^gspec_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      pattern: "^instype_[0-7][0-9a-hjkmnp-tv-z]{25}$"
     RegionId:
       type: string
       pattern: "^region_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -1115,7 +1079,7 @@ components:
       type: string
       pattern: "^sg_[0-7][0-9a-hjkmnp-tv-z]{25}$"
 
-    RegionStatus:
+    RegionCapabilityStatus:
       type: string
       enum:
         - available
@@ -1127,19 +1091,6 @@ components:
         - active
         - deprecated
         - eol
-    NodeSpecCategory:
-      type: string
-      enum:
-        - general
-        - compute
-        - memory
-        - gpu
-    SaleStatus:
-      type: string
-      enum:
-        - on_sale
-        - sold_out
-        - off_sale
     ControlPlaneTier:
       type: string
       enum:
@@ -1148,8 +1099,6 @@ components:
     CniType:
       type: string
       enum:
-        - cilium_overlay
-        - cilium_eni
         - grove_vpc
     ApiServerAccessType:
       type: string
@@ -1234,16 +1183,14 @@ components:
     AddonType:
       type: string
       enum:
-        - cilium
         - grove_cni
         - kube_proxy
         - coredns
         - metrics_server
         - csi
         - ccm
-        - hubble
+        - pod_identity
         - karpenter
-        - gateway_api
     AddonStatus:
       type: string
       enum:
@@ -1283,7 +1230,7 @@ components:
           required:
             - total_count
 
-    RegionResource:
+    RegionCapabilityResource:
       type: object
       additionalProperties: false
       required:
@@ -1291,7 +1238,6 @@ components:
         - code
         - name
         - wildcard_domain
-        - default_pod_cidr
         - default_service_cidr
         - status
       properties:
@@ -1302,8 +1248,6 @@ components:
         name:
           type: string
         wildcard_domain:
-          type: string
-        default_pod_cidr:
           type: string
         default_service_cidr:
           type: string
@@ -1316,9 +1260,9 @@ components:
           type: integer
           format: int64
         status:
-          $ref: "#/components/schemas/RegionStatus"
+          $ref: "#/components/schemas/RegionCapabilityStatus"
 
-    RegionListResponseBody:
+    CapabilityListResponseBody:
       type: object
       additionalProperties: false
       required:
@@ -1328,7 +1272,7 @@ components:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/RegionResource"
+            $ref: "#/components/schemas/RegionCapabilityResource"
         pagination:
           $ref: "#/components/schemas/OffsetPagination"
 
@@ -1375,63 +1319,6 @@ components:
         pagination:
           $ref: "#/components/schemas/OffsetPagination"
 
-    NodeSpecResource:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - region_id
-        - availability_zone_id
-        - name
-        - category
-        - vcpus
-        - memory_mib
-        - root_disk_gib
-        - max_pods
-        - billing_spec_key
-        - sale_status
-      properties:
-        id:
-          $ref: "#/components/schemas/NodeSpecId"
-        region_id:
-          $ref: "#/components/schemas/RegionId"
-        availability_zone_id:
-          $ref: "#/components/schemas/AvailabilityZoneId"
-        name:
-          type: string
-        category:
-          $ref: "#/components/schemas/NodeSpecCategory"
-        vcpus:
-          type: integer
-          format: int64
-        memory_mib:
-          type: integer
-          format: int64
-        root_disk_gib:
-          type: integer
-          format: int64
-        max_pods:
-          type: integer
-          format: int64
-        billing_spec_key:
-          type: string
-        sale_status:
-          $ref: "#/components/schemas/SaleStatus"
-
-    NodeSpecListResponseBody:
-      type: object
-      additionalProperties: false
-      required:
-        - items
-        - pagination
-      properties:
-        items:
-          type: array
-          items:
-            $ref: "#/components/schemas/NodeSpecResource"
-        pagination:
-          $ref: "#/components/schemas/OffsetPagination"
-
     ControlPlaneRateItem:
       type: object
       additionalProperties: false
@@ -1456,93 +1343,6 @@ components:
         hourly_amount:
           type: string
 
-    NodeSpecRateItem:
-      type: object
-      additionalProperties: false
-      required:
-        - region_id
-        - region_code
-        - node_spec_id
-        - billing_spec_key
-        - unit_amount
-        - unit_quantity
-        - hourly_amount
-      properties:
-        region_id:
-          $ref: "#/components/schemas/RegionId"
-        region_code:
-          type: string
-        node_spec_id:
-          $ref: "#/components/schemas/NodeSpecId"
-        billing_spec_key:
-          type: string
-        unit_amount:
-          type: string
-        unit_quantity:
-          type: string
-        hourly_amount:
-          type: string
-
-    VolumeTypeRateItem:
-      type: object
-      additionalProperties: false
-      required:
-        - region_id
-        - region_code
-        - volume_type_id
-        - volume_type_name
-        - unit_amount
-        - unit_quantity
-        - gib_hourly_amount
-        - gib_monthly_amount
-      properties:
-        region_id:
-          $ref: "#/components/schemas/RegionId"
-        region_code:
-          type: string
-        volume_type_id:
-          type: string
-        volume_type_name:
-          type: string
-        unit_amount:
-          type: string
-        unit_quantity:
-          type: string
-        gib_hourly_amount:
-          type: string
-        gib_monthly_amount:
-          type: string
-
-    LoadBalancerMode:
-      type: string
-      enum:
-        - public
-        - internal
-
-    LoadBalancerRateItem:
-      type: object
-      additionalProperties: false
-      required:
-        - region_id
-        - region_code
-        - mode
-        - unit_amount
-        - unit_quantity
-        - hourly_amount
-      properties:
-        region_id:
-          $ref: "#/components/schemas/RegionId"
-        region_code:
-          type: string
-        mode:
-          $ref: "#/components/schemas/LoadBalancerMode"
-        unit_amount:
-          type: string
-        unit_quantity:
-          type: string
-        hourly_amount:
-          type: string
-
     PricingResponseBody:
       type: object
       additionalProperties: false
@@ -1550,9 +1350,6 @@ components:
         - product_id
         - currency
         - control_plane_rates
-        - node_spec_rates
-        - volume_type_rates
-        - load_balancer_rates
       properties:
         product_id:
           type: string
@@ -1567,18 +1364,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ControlPlaneRateItem"
-        node_spec_rates:
-          type: array
-          items:
-            $ref: "#/components/schemas/NodeSpecRateItem"
-        volume_type_rates:
-          type: array
-          items:
-            $ref: "#/components/schemas/VolumeTypeRateItem"
-        load_balancer_rates:
-          type: array
-          items:
-            $ref: "#/components/schemas/LoadBalancerRateItem"
 
     EnablementResource:
       type: object
@@ -1691,7 +1476,7 @@ components:
       additionalProperties: false
       required:
         - name
-        - node_spec_id
+        - compute_instance_type_id
         - desired_count
       properties:
         name:
@@ -1699,8 +1484,8 @@ components:
           pattern: "^[a-z][a-z0-9-]{0,62}$"
         provisioning_mode:
           $ref: "#/components/schemas/ProvisioningMode"
-        node_spec_id:
-          $ref: "#/components/schemas/NodeSpecId"
+        compute_instance_type_id:
+          $ref: "#/components/schemas/InstanceTypeId"
         boot_disk_volume_type_id:
           type: string
           pattern: ^voltype_[0-9a-hjkmnp-tv-z]{26}$
@@ -1709,11 +1494,11 @@ components:
           format: int64
           minimum: 20
           maximum: 2048
-        allowed_node_spec_ids:
+        allowed_instance_type_ids:
           type: array
           maxItems: 20
           items:
-            $ref: "#/components/schemas/NodeSpecId"
+            $ref: "#/components/schemas/InstanceTypeId"
         subnet_id:
           $ref: "#/components/schemas/SubnetId"
         security_group_ids:
@@ -1758,6 +1543,7 @@ components:
         - name
         - network_id
         - default_subnet_id
+        - pod_subnet_ids
         - initial_node_pool
       properties:
         region_id:
@@ -1780,14 +1566,11 @@ components:
           $ref: "#/components/schemas/SubnetId"
         cluster_security_group_id:
           $ref: "#/components/schemas/SecurityGroupId"
-        pod_cidr:
-          type: string
-          maxLength: 64
-          description: Cluster Pod IPv4 CIDR for `cilium_overlay` and `cilium_eni` modes. In `grove_vpc` mode this is automatically derived from the primary `pod_subnet_ids` entry.
         pod_subnet_ids:
           type: array
+          minItems: 1
           maxItems: 16
-          description: One or more Fabric Subnet IDs inside `network_id` from which real VPC Pod IPv4 addresses are allocated. Required when `cni_type` is `grove_vpc`.
+          description: One or more Fabric Subnet IDs inside `network_id` from which real VPC Pod IPv4 addresses are allocated.
           items:
             $ref: "#/components/schemas/SubnetId"
         service_cidr:
@@ -1807,7 +1590,7 @@ components:
         api_server_private_access:
           type: boolean
           default: true
-          description: Provisions a dedicated private endpoint (Fabric VirtualIP + isolated L4 pass-through proxy) inside the cluster network. At least one of public or private access must be enabled.
+          description: Provisions a dedicated private endpoint inside the cluster network for worker and in-VPC API server access. At least one of public or private access must be enabled.
         api_server_private_subnet_id:
           $ref: "#/components/schemas/SubnetId"
         labels:
@@ -1864,8 +1647,8 @@ components:
         - control_plane_tier
         - network_id
         - default_subnet_id
+        - pod_subnet_ids
         - cluster_security_group_id
-        - pod_cidr
         - service_cidr
         - cni_type
         - api_server_endpoint
@@ -1900,8 +1683,6 @@ components:
           $ref: "#/components/schemas/SubnetId"
         cluster_security_group_id:
           $ref: "#/components/schemas/SecurityGroupId"
-        pod_cidr:
-          type: string
         pod_subnet_ids:
           type: array
           items:
@@ -2081,7 +1862,7 @@ components:
         - availability_zone_id
         - subnet_id
         - security_group_ids
-        - node_spec_id
+        - compute_instance_type_id
         - kubernetes_version
         - desired_count
         - current_count
@@ -2111,8 +1892,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SecurityGroupId"
-        node_spec_id:
-          $ref: "#/components/schemas/NodeSpecId"
+        compute_instance_type_id:
+          $ref: "#/components/schemas/InstanceTypeId"
         boot_disk_volume_type_id:
           type:
             - string
@@ -2123,10 +1904,10 @@ components:
             - integer
             - "null"
           format: int64
-        allowed_node_spec_ids:
+        allowed_instance_type_ids:
           type: array
           items:
-            $ref: "#/components/schemas/NodeSpecId"
+            $ref: "#/components/schemas/InstanceTypeId"
         kubernetes_version:
           type: string
         desired_count:
@@ -2200,7 +1981,7 @@ components:
         - node_pool_id
         - kubernetes_node_name
         - availability_zone_id
-        - node_spec_id
+        - compute_instance_type_id
         - kubernetes_version
         - status
         - unschedulable
@@ -2217,8 +1998,8 @@ components:
           type: string
         availability_zone_id:
           $ref: "#/components/schemas/AvailabilityZoneId"
-        node_spec_id:
-          $ref: "#/components/schemas/NodeSpecId"
+        compute_instance_type_id:
+          $ref: "#/components/schemas/InstanceTypeId"
         boot_disk_size_gib:
           type:
             - integer
@@ -2228,11 +2009,6 @@ components:
           type:
             - string
             - "null"
-        pod_cidr:
-          type:
-            - string
-            - "null"
-          description: Delegated per-node Pod CIDR (e.g. 10.244.0.0/26) when cluster uses VPC-native Pod IP routing (cilium_eni).
         kubernetes_version:
           type: string
         status:
@@ -2534,7 +2310,7 @@ components:
             - cluster
             - node_pool
             - node
-            - endpoint_proxy
+            - private_endpoint
             - addon
             - volume
         resource_id:
