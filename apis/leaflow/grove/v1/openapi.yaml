@@ -17,13 +17,12 @@ info:
     ## Conventions
 
     - **Identifiers.** Grove resources use fixed TypeID prefixes (`gcls_`, `gnp_`, `gnode_`,
-      `gvol_`, `gaddon_`, `gevt_`, `gver_`, `gspec_`). Compute references use Compute TypeIDs
-      (`region_`, `zone_`, `vpc_`, `subnet_`, `sg_`, `ins_`, `vol_`, `voltype_`). Project IDs
+      `gvol_`, `gaddon_`, `gevt_`, `gver_`, `gspec_`). Platform references use canonical TypeIDs
+      (`region_`, `zone_`, `net_`, `subnet_`, `sg_`, `ins_`, `vol_`, `voltype_`). Project IDs
       remain UUIDs.
     - **Async Operations.** Custom actions use `POST /api/v1/<collection>/{id}:<action>` and
       return `202 Accepted` while running asynchronously. Concurrent conflicting mutations
       fail with `409 GROVE_RESOURCE_BUSY`.
-    - **Strict Compatibility.** Internal platform-leased clusters are invisible to tenant APIs.
 servers:
   - url: https://grove.leaflow.cloud
 security:
@@ -1106,9 +1105,9 @@ components:
     AvailabilityZoneId:
       type: string
       pattern: "^zone_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-    VpcId:
+    NetworkId:
       type: string
-      pattern: "^vpc_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      pattern: "^net_[0-7][0-9a-hjkmnp-tv-z]{25}$"
     SubnetId:
       type: string
       pattern: "^subnet_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -1151,10 +1150,7 @@ components:
       enum:
         - cilium_overlay
         - cilium_eni
-    EgressMode:
-      type: string
-      enum:
-        - vpc_only
+        - grove_vpc
     ApiServerAccessType:
       type: string
       enum:
@@ -1239,6 +1235,8 @@ components:
       type: string
       enum:
         - cilium
+        - grove_cni
+        - kube_proxy
         - coredns
         - metrics_server
         - csi
@@ -1723,8 +1721,6 @@ components:
           maxItems: 5
           items:
             $ref: "#/components/schemas/SecurityGroupId"
-        egress_mode:
-          $ref: "#/components/schemas/EgressMode"
         desired_count:
           type: integer
           format: int64
@@ -1760,7 +1756,7 @@ components:
       required:
         - region_id
         - name
-        - vpc_id
+        - network_id
         - default_subnet_id
         - initial_node_pool
       properties:
@@ -1778,8 +1774,8 @@ components:
           maxLength: 32
         control_plane_tier:
           $ref: "#/components/schemas/ControlPlaneTier"
-        vpc_id:
-          $ref: "#/components/schemas/VpcId"
+        network_id:
+          $ref: "#/components/schemas/NetworkId"
         default_subnet_id:
           $ref: "#/components/schemas/SubnetId"
         cluster_security_group_id:
@@ -1787,6 +1783,13 @@ components:
         pod_cidr:
           type: string
           maxLength: 64
+          description: Cluster Pod IPv4 CIDR for `cilium_overlay` and `cilium_eni` modes. In `grove_vpc` mode this is automatically derived from the primary `pod_subnet_ids` entry.
+        pod_subnet_ids:
+          type: array
+          maxItems: 16
+          description: One or more Fabric Subnet IDs inside `network_id` from which real VPC Pod IPv4 addresses are allocated. Required when `cni_type` is `grove_vpc`.
+          items:
+            $ref: "#/components/schemas/SubnetId"
         service_cidr:
           type: string
           maxLength: 64
@@ -1804,7 +1807,7 @@ components:
         api_server_private_access:
           type: boolean
           default: true
-          description: Provisions a dedicated VPC Private Endpoint (Compute VirtualIP + isolated L4 pass-through proxy) inside the cluster VPC. At least one of public or private access must be enabled.
+          description: Provisions a dedicated private endpoint (Fabric VirtualIP + isolated L4 pass-through proxy) inside the cluster network. At least one of public or private access must be enabled.
         api_server_private_subnet_id:
           $ref: "#/components/schemas/SubnetId"
         labels:
@@ -1859,7 +1862,7 @@ components:
         - description
         - kubernetes_version
         - control_plane_tier
-        - vpc_id
+        - network_id
         - default_subnet_id
         - cluster_security_group_id
         - pod_cidr
@@ -1891,14 +1894,18 @@ components:
           type: string
         control_plane_tier:
           $ref: "#/components/schemas/ControlPlaneTier"
-        vpc_id:
-          $ref: "#/components/schemas/VpcId"
+        network_id:
+          $ref: "#/components/schemas/NetworkId"
         default_subnet_id:
           $ref: "#/components/schemas/SubnetId"
         cluster_security_group_id:
           $ref: "#/components/schemas/SecurityGroupId"
         pod_cidr:
           type: string
+        pod_subnet_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/SubnetId"
         service_cidr:
           type: string
         cni_type:
@@ -2076,7 +2083,6 @@ components:
         - security_group_ids
         - node_spec_id
         - kubernetes_version
-        - egress_mode
         - desired_count
         - current_count
         - ready_count
@@ -2123,8 +2129,6 @@ components:
             $ref: "#/components/schemas/NodeSpecId"
         kubernetes_version:
           type: string
-        egress_mode:
-          $ref: "#/components/schemas/EgressMode"
         desired_count:
           type: integer
           format: int64
@@ -2220,7 +2224,7 @@ components:
             - integer
             - "null"
           format: int64
-        vpc_ip:
+        network_ip:
           type:
             - string
             - "null"

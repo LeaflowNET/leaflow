@@ -1,0 +1,212 @@
+components:
+  parameters:
+    SubscriptionIds:
+      name: subscription_ids
+      in: query
+      required: false
+      description: Only resources belonging to these Billing subscriptions. Comma-separated UUIDs.
+      style: form
+      explode: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 200
+        uniqueItems: true
+        items:
+          type: string
+          format: uuid
+  schemas:
+    RegionId:
+      description: Canonical Region TypeID. UUID text is not accepted.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^region_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    AvailabilityZoneId:
+      description: Canonical AvailabilityZone TypeID. UUID text is not accepted.
+      type: string
+      minLength: 31
+      maxLength: 31
+      pattern: ^zone_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    VolumeTypeId:
+      description: Block Storage VolumeType TypeID. UUID text is not accepted.
+      type: string
+      minLength: 34
+      maxLength: 34
+      pattern: ^voltype_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    VolumeId:
+      description: Block Storage Volume TypeID. UUID text is not accepted.
+      type: string
+      minLength: 30
+      maxLength: 30
+      pattern: ^vol_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    VolumeAttachmentId:
+      description: Block Storage VolumeAttachment TypeID. UUID text is not accepted.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^volatt_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    VolumeSnapshotId:
+      description: Block Storage VolumeSnapshot TypeID. UUID text is not accepted.
+      type: string
+      minLength: 34
+      maxLength: 34
+      pattern: ^volsnap_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    VolumeBackupId:
+      description: Block Storage VolumeBackup TypeID. UUID text is not accepted.
+      type: string
+      minLength: 33
+      maxLength: 33
+      pattern: ^volbkp_[0-7][0123456789abcdefghjkmnpqrstvwxyz]{25}$
+    Labels:
+      description: Arbitrary caller-defined key-value metadata labels attached to a resource.
+      type: object
+      additionalProperties:
+        type: string
+        maxLength: 256
+    SaleStatus:
+      description: |-
+        Commercial availability of a block storage offering.
+        - `available`: Accepts new volume purchases and retypes.
+        - `sold_out`: Listed for visibility but temporarily accepts no new capacity allocations.
+        - `disabled`: Withdrawn from sale; existing volumes continue operating and can still be resized.
+      type: string
+      enum:
+        - available
+        - sold_out
+        - disabled
+    BillingChoice:
+      description: The Billing price selected for a purchased component's plan. Billing validates price, currency, availability, cancellation terms, and subscription period.
+      type: object
+      properties:
+        price_id:
+          description: The ID of a recurring price returned by Billing for this component's plan.
+          type: string
+          format: uuid
+      required:
+        - price_id
+      additionalProperties: false
+    BillingComponent:
+      description: |-
+        How one order line of a catalog item is sold in Billing. Query prices in Billing by `plan_id` and `dimensions`,
+        preview purchases with `query-quotes`, and estimate metered lines with `estimate-usage`. Prices and amounts belong
+        exclusively to Billing.
+      type: object
+      properties:
+        plan_id:
+          description: The Billing Plan UUID the line is sold under.
+          type: string
+          format: uuid
+        dimensions:
+          description: Pricing dimensions passed unchanged to Billing when querying prices or estimating usage.
+          type: object
+          additionalProperties:
+            type: string
+        quantity:
+          $ref: "#/components/schemas/BillingQuantity"
+        meters:
+          description: Meters reported for metered prices of this line; empty when never metered.
+          type: array
+          items:
+            $ref: "#/components/schemas/BillingMeter"
+      required:
+        - plan_id
+        - dimensions
+        - quantity
+        - meters
+      additionalProperties: false
+    BillingQuantity:
+      description: What the order line's quantity counts under each usage type it is sold on.
+      type: object
+      properties:
+        licensed:
+          $ref: "#/components/schemas/BillingLineQuantity"
+        metered:
+          $ref: "#/components/schemas/BillingLineQuantity"
+      additionalProperties: false
+    BillingLineQuantity:
+      description: "`one` counts 1 per item; `size_gib` counts provisioned volume capacity in GiB."
+      type: string
+      enum:
+        - one
+        - size_gib
+    BillingMeter:
+      description: One meter read for a metered order line.
+      type: object
+      properties:
+        meter_lookup_key:
+          type: string
+        quantity:
+          description: "`one` counts each unit active; `size_gib` counts provisioned GiB over time; `stored_gib` counts retained snapshot or backup GiB over time."
+          type: string
+          enum:
+            - one
+            - size_gib
+            - stored_gib
+        resource_dimensions:
+          description: Additional per-resource dimensions emitted with meter readings.
+          type: array
+          items:
+            type: string
+      required:
+        - meter_lookup_key
+        - quantity
+        - resource_dimensions
+      additionalProperties: false
+    CheckoutOptions:
+      $ref: ../../billing/type/v1/checkout.yaml#/components/schemas/CheckoutOptions
+    FailureReason:
+      description: |-
+        Reason asynchronous creation failed.
+        - `order_declined`: The Billing order was declined before provisioning began.
+        - `order_canceled`: The Billing order was canceled before provisioning began.
+        - `order_expired`: The Billing order expired before payment completed.
+        - `checkout_expired`: The Billing Checkout Session expired without completion.
+        - `provisioning_failed`: Storage provisioning failed after order acceptance; any charge is refunded.
+      type: string
+      enum:
+        - order_declined
+        - order_canceled
+        - order_expired
+        - checkout_expired
+        - provisioning_failed
+    LatestOperation:
+      description: The most recent asynchronous operation started on a resource and its current state.
+      type: object
+      properties:
+        name:
+          description: Operation name, such as `create`, `resize`, `retype`, `restore`, or `delete`.
+          type: string
+        state:
+          description: "`operating` while running; `succeeded` or `failed` once completed."
+          type: string
+          enum:
+            - operating
+            - succeeded
+            - failed
+        started_at:
+          type: string
+          format: date-time
+      required:
+        - name
+        - state
+        - started_at
+      additionalProperties: false
+    VolumePerformance:
+      description: Provisioned IOPS and sequential throughput limits in effect for a volume or attachment.
+      type: object
+      properties:
+        iops:
+          description: Maximum read/write IOPS limit.
+          type: integer
+          format: int64
+          minimum: 1
+        throughput_bytes_per_second:
+          description: Maximum sequential throughput limit in bytes per second.
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+        - iops
+        - throughput_bytes_per_second
+      additionalProperties: false

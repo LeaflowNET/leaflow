@@ -1,0 +1,306 @@
+paths:
+  /api/v1/volume-snapshots:
+    get:
+      operationId: list-volume-snapshots
+      summary: List volume snapshots
+      description: Lists point-in-time volume snapshots belonging to this project. Filters combine with AND.
+      tags:
+        - volume-snapshots
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only snapshots in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: availability_zone_id
+          in: query
+          required: false
+          description: Only snapshots in this availability zone.
+          schema:
+            $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        - name: volume_id
+          in: query
+          required: false
+          description: Only snapshots taken from this volume.
+          schema:
+            $ref: ./common.yaml#/components/schemas/VolumeId
+        - name: status
+          in: query
+          required: false
+          description: Only snapshots currently in this lifecycle status.
+          schema:
+            $ref: "#/components/schemas/VolumeSnapshotStatus"
+        - $ref: ./common.yaml#/components/parameters/SubscriptionIds
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeSnapshotListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-volume-snapshot
+      summary: Create a volume snapshot
+      description: |-
+        Creates a point-in-time snapshot of a volume within the volume's availability zone. Snapshots are metered under
+        the regional snapshot Billing Plan (`snapshot_plan_id` in `/api/v1/capabilities`). Flush pending file system
+        writes before snapshotting an attached volume if crash-consistency is insufficient.
+
+        Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` if the source volume has a non-null `controller_type`, or
+        409 `BLOCKSTORAGE_PURCHASE_PENDING` if the source volume still awaits checkout or payment. Returns 202 with the
+        snapshot in `pending` state and its Billing Checkout Session identifier.
+      tags:
+        - volume-snapshots
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVolumeSnapshotRequestBody"
+      responses:
+        "202":
+          description: Snapshot creation was accepted and checkout was initiated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateVolumeSnapshotResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volume-snapshots/{volumeSnapshotId}:
+    parameters:
+      - name: volumeSnapshotId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/VolumeSnapshotId
+    get:
+      operationId: get-volume-snapshot
+      summary: Retrieve a volume snapshot
+      tags:
+        - volume-snapshots
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeSnapshot"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-volume-snapshot
+      summary: Update a volume snapshot
+      description: Updates descriptive metadata (`name`, `description`, `labels`). Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when `controller_type` is non-null.
+      tags:
+        - volume-snapshots
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateVolumeSnapshotRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeSnapshot"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-volume-snapshot
+      summary: Delete a volume snapshot
+      description: |-
+        Deletes the snapshot and initiates Billing cancellation for its subscription when billed. Quota usage and
+        storage metering stop once cleanup is confirmed. Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when
+        `controller_type` is non-null or 409 `BLOCKSTORAGE_PURCHASE_PENDING` while checkout or payment is pending.
+      tags:
+        - volume-snapshots
+      responses:
+        "202":
+          description: Deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteVolumeSnapshotResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    VolumeSnapshotStatus:
+      description: Lifecycle status of a volume snapshot.
+      type: string
+      enum:
+        - pending
+        - available
+        - suspended
+        - restoring
+        - deleting
+        - deleted
+        - failed
+        - error
+    VolumeSnapshot:
+      description: Point-in-time snapshot of a volume stored within the source volume's availability zone.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/VolumeSnapshotId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        availability_zone_id:
+          $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        volume_id:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+        name:
+          type: string
+        description:
+          type: string
+        size_gib:
+          description: Capacity of the source volume in GiB when the snapshot was taken.
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/VolumeSnapshotStatus"
+        failure_reason:
+          description: Failure reason when `status` is `failed`; null otherwise.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/FailureReason
+            - type: "null"
+        subscription_id:
+          description: Billing subscription UUID backing this snapshot; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+        controller_type:
+          description: Platform controller kind stewarding this snapshot's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        latest_operation:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - availability_zone_id
+        - volume_id
+        - name
+        - description
+        - size_gib
+        - status
+        - failure_reason
+        - subscription_id
+        - controller_type
+        - controller_id
+        - latest_operation
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    VolumeSnapshotListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeSnapshot"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateVolumeSnapshotRequestBody:
+      type: object
+      properties:
+        volume_id:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - volume_id
+        - name
+      additionalProperties: false
+    CreateVolumeSnapshotResponseBody:
+      type: object
+      properties:
+        volume_snapshot:
+          $ref: "#/components/schemas/VolumeSnapshot"
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume_snapshot
+        - checkout_session_id
+        - order_id
+      additionalProperties: false
+    UpdateVolumeSnapshotRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
+    DeleteVolumeSnapshotResponseBody:
+      type: object
+      properties:
+        volume_snapshot:
+          $ref: "#/components/schemas/VolumeSnapshot"
+        cancellation_id:
+          description: Billing cancellation UUID started for the snapshot's subscription; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume_snapshot
+        - cancellation_id
+      additionalProperties: false

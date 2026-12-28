@@ -1,0 +1,378 @@
+paths:
+  /api/v1/volume-backups:
+    get:
+      operationId: list-volume-backups
+      summary: List volume backups
+      description: Lists independent regional volume backups belonging to this project. Filters combine with AND.
+      tags:
+        - volume-backups
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only backups in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: source_volume_id
+          in: query
+          required: false
+          description: Only backups taken from this source volume.
+          schema:
+            $ref: ./common.yaml#/components/schemas/VolumeId
+        - name: status
+          in: query
+          required: false
+          description: Only backups currently in this lifecycle status.
+          schema:
+            $ref: "#/components/schemas/VolumeBackupStatus"
+        - $ref: ./common.yaml#/components/parameters/SubscriptionIds
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeBackupListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-volume-backup
+      summary: Create a volume backup
+      description: |-
+        Creates an independent regional backup of a volume. The backup survives deletion of its source volume and can be
+        restored into any availability zone within the same region via `:restore` or `POST /api/v1/volumes` with
+        `volume_backup_id`. Backups are metered under the regional backup Billing Plan (`backup_plan_id` in
+        `/api/v1/capabilities`).
+
+        Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` if the source volume has a non-null `controller_type`, or
+        409 `BLOCKSTORAGE_PURCHASE_PENDING` if the source volume still awaits checkout or payment. Returns 202 with the
+        backup in `pending` state and its Billing Checkout Session identifier.
+      tags:
+        - volume-backups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVolumeBackupRequestBody"
+      responses:
+        "202":
+          description: Backup creation was accepted and checkout was initiated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateVolumeBackupResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volume-backups/{volumeBackupId}:
+    parameters:
+      - name: volumeBackupId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/VolumeBackupId
+    get:
+      operationId: get-volume-backup
+      summary: Retrieve a volume backup
+      tags:
+        - volume-backups
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeBackup"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-volume-backup
+      summary: Update a volume backup
+      description: Updates descriptive metadata (`name`, `description`, `labels`). Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when `controller_type` is non-null.
+      tags:
+        - volume-backups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateVolumeBackupRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeBackup"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-volume-backup
+      summary: Delete a volume backup
+      description: |-
+        Deletes the backup and initiates Billing cancellation for its subscription when billed. Deletion succeeds
+        whether or not the source volume still exists. Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when
+        `controller_type` is non-null or 409 `BLOCKSTORAGE_PURCHASE_PENDING` while checkout or payment is pending.
+      tags:
+        - volume-backups
+      responses:
+        "202":
+          description: Deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteVolumeBackupResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volume-backups/{volumeBackupId}:restore:
+    parameters:
+      - name: volumeBackupId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/VolumeBackupId
+    post:
+      operationId: restore-volume-backup
+      summary: Restore a volume backup into a new volume
+      description: |-
+        Creates a new volume populated from this backup in any target availability zone within the backup's region.
+        The backup remains intact and may be restored multiple times. If `availability_zone_id` is supplied, it must
+        match the availability zone of `volume_type_id` (422 `BLOCKSTORAGE_VOLUME_TYPE_OTHER_AVAILABILITY_ZONE`).
+        `size_gib` defaults to the backup's size when omitted and must not be smaller than the backup's `size_gib`.
+        Returns 202 with the new volume in `pending` state and its Billing Checkout Session identifier.
+      tags:
+        - volume-backups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreVolumeBackupRequestBody"
+      responses:
+        "202":
+          description: Restore was accepted and checkout was initiated for the new volume.
+          content:
+            application/json:
+              schema:
+                $ref: ./volumes.yaml#/components/schemas/CreateVolumeResponseBody
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    VolumeBackupStatus:
+      description: Lifecycle status of a volume backup.
+      type: string
+      enum:
+        - pending
+        - available
+        - suspended
+        - restoring
+        - deleting
+        - deleted
+        - failed
+        - error
+    VolumeBackup:
+      description: Independent regional backup of a volume that survives source volume deletion and supports cross-zone restore within the same region.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/VolumeBackupId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        source_availability_zone_id:
+          description: Availability zone of the source volume when the backup was taken.
+          $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        source_volume_id:
+          description: Source volume identifier; the backup remains usable after this volume is deleted.
+          $ref: ./common.yaml#/components/schemas/VolumeId
+        name:
+          type: string
+        description:
+          type: string
+        size_gib:
+          description: Capacity of the source volume in GiB when the backup was taken. A restored volume cannot be smaller.
+          type: integer
+          format: int64
+          minimum: 1
+        capacity_gib:
+          description: Retained backup capacity in GiB used for metering.
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/VolumeBackupStatus"
+        failure_reason:
+          description: Failure reason when `status` is `failed`; null otherwise.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/FailureReason
+            - type: "null"
+        subscription_id:
+          description: Billing subscription UUID backing this backup; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+        controller_type:
+          description: Platform controller kind stewarding this backup's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        latest_operation:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - source_availability_zone_id
+        - source_volume_id
+        - name
+        - description
+        - size_gib
+        - capacity_gib
+        - status
+        - failure_reason
+        - subscription_id
+        - controller_type
+        - controller_id
+        - latest_operation
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    VolumeBackupListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeBackup"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateVolumeBackupRequestBody:
+      type: object
+      properties:
+        volume_id:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - volume_id
+        - name
+      additionalProperties: false
+    CreateVolumeBackupResponseBody:
+      type: object
+      properties:
+        volume_backup:
+          $ref: "#/components/schemas/VolumeBackup"
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume_backup
+        - checkout_session_id
+        - order_id
+      additionalProperties: false
+    UpdateVolumeBackupRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
+    DeleteVolumeBackupResponseBody:
+      type: object
+      properties:
+        volume_backup:
+          $ref: "#/components/schemas/VolumeBackup"
+        cancellation_id:
+          description: Billing cancellation UUID started for the backup's subscription; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume_backup
+        - cancellation_id
+      additionalProperties: false
+    RestoreVolumeBackupRequestBody:
+      type: object
+      properties:
+        availability_zone_id:
+          description: Optional target availability zone in the backup's region; must match `volume_type_id`'s availability zone when provided.
+          $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        volume_type_id:
+          description: Target `available` volume type in the desired availability zone of the backup's region.
+          $ref: ./common.yaml#/components/schemas/VolumeTypeId
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        size_gib:
+          description: New volume capacity in GiB. Defaults to the backup's `size_gib` when omitted and must not be smaller than it.
+          type: integer
+          format: int64
+          minimum: 1
+        multi_attach:
+          description: Enable simultaneous attachment to multiple consumers when supported by `volume_type_id`.
+          type: boolean
+          default: false
+        billing:
+          $ref: ./common.yaml#/components/schemas/BillingChoice
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - volume_type_id
+        - name
+        - billing
+      additionalProperties: false

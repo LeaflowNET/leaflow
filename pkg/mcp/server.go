@@ -244,7 +244,7 @@ operation's schema.
 	if s.hasAnyService("compute", "fleet") {
 		if !s.client.ReadOnly() && s.hasService("compute") {
 			guidelines = append(guidelines,
-				"Fleet-first instances: when creating Compute instances without an explicit OS request, pick the newest on_sale public image with supports_fleet: true for the target architecture from compute/list-public-images, and ensure outbound internet on first boot (elastic IP or NAT) so Fleet can enroll.",
+				"Fleet-first instances: when creating Compute instances without an explicit OS request, pick the newest on_sale public image with supports_fleet: true for the target architecture from compute/list-public-images, and ensure outbound internet on first boot (floating IP or NAT) so Fleet can enroll.",
 			)
 		}
 		if s.hasService("fleet") {
@@ -309,7 +309,7 @@ operation's schema.
 func (s *Server) hasCheckoutService() bool {
 	for _, service := range s.client.Services() {
 		switch service.Name {
-		case "billing", "compute", "swas", "fleet", "membership", "canopy", "mail", "okdata":
+		case "billing", "compute", "blockstorage", "fabric", "swas", "fleet", "membership", "canopy", "mail", "okdata":
 			return true
 		}
 	}

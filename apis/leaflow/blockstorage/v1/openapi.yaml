@@ -1,0 +1,196 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Block Storage API
+  version: 1.0.0
+  description: |-
+    Durable block storage primitives: regional capability discovery, volume type offerings, elastic block volumes,
+    read-only attachment inspection, point-in-time volume snapshots, cross-zone volume backups with restore, and
+    regional project quotas.
+
+    ## Authentication
+
+    Every authenticated operation requires a project-scoped bearer token; see `scopedTokenAuth`. The catalog reads of
+    regional capabilities (`/api/v1/capabilities`) and volume types (`/api/v1/volume-types`) also answer without a token
+    so callers can inspect availability and price products in Billing before signing in.
+
+    ## Conventions
+
+    - **Catalogs and pricing.** Region and availability zone geographic metadata belongs to the Location API; Block
+      Storage exposes regional service availability and Billing Plan references at `/api/v1/capabilities` and
+      `/api/v1/volume-types`. Block Storage returns no monetary prices; read prices and execute checkout through Billing.
+    - **Controller stewardship vs. active volume attachment.** Resources stewarded by another platform service carry
+      read-only non-null `controller_type` and `controller_id`; direct mutation or deletion is refused with 409
+      `BLOCKSTORAGE_RESOURCE_CONTROLLED`. Independently, volumes expose read-only attachments under
+      `/api/v1/volumes/{volumeId}/attachments`; deleting any attached volume is refused with 409
+      `BLOCKSTORAGE_VOLUME_IN_USE` regardless of consumer type.
+    - **Custom methods.** State-transitioning actions use `POST` on the resource path followed by `:` and the verb
+      (`:resize`, `:retype`, `:restore`). Asynchronous operations return 202 and reflect progress in `status` and
+      `latest_operation`.
+    - **Identifiers.** Block Storage resource IDs use the canonical TypeID prefixes declared in `common.yaml` (`region_`,
+      `zone_`, `voltype_`, `vol_`, `volatt_`, `volsnap_`, `volbkp_`). Project, order, checkout session, subscription, and
+      Billing Plan identifiers are UUIDs.
+servers:
+  - url: https://blockstorage.leaflow.cloud
+security:
+  - scopedTokenAuth: []
+tags:
+  - name: capabilities
+    description: Per-region Block Storage availability, active availability zones, and Billing Plan references.
+  - name: volume-types
+    description: Zonal block storage offering specifications and Billing Plan references.
+  - name: volumes
+    description: Elastic block volumes, capacity resizing, type migration, and read-only attachment inspection.
+  - name: volume-snapshots
+    description: Point-in-time volume snapshots stored in the source volume's availability zone.
+  - name: volume-backups
+    description: Independent regional volume backups and cross-zone restore into new volumes.
+  - name: quotas
+    description: Effective per-project regional block storage quotas.
+paths:
+  /api/v1/capabilities:
+    $ref: ./capabilities.yaml#/paths/~1api~1v1~1capabilities
+  /api/v1/volume-types:
+    $ref: ./volume-types.yaml#/paths/~1api~1v1~1volume-types
+  /api/v1/volume-types/{volumeTypeId}:
+    $ref: ./volume-types.yaml#/paths/~1api~1v1~1volume-types~1{volumeTypeId}
+  /api/v1/volumes:
+    $ref: ./volumes.yaml#/paths/~1api~1v1~1volumes
+  /api/v1/volumes/{volumeId}:
+    $ref: ./volumes.yaml#/paths/~1api~1v1~1volumes~1{volumeId}
+  /api/v1/volumes/{volumeId}:resize:
+    $ref: ./volumes.yaml#/paths/~1api~1v1~1volumes~1{volumeId}:resize
+  /api/v1/volumes/{volumeId}:retype:
+    $ref: ./volumes.yaml#/paths/~1api~1v1~1volumes~1{volumeId}:retype
+  /api/v1/volumes/{volumeId}/attachments:
+    $ref: ./volumes.yaml#/paths/~1api~1v1~1volumes~1{volumeId}~1attachments
+  /api/v1/volume-snapshots:
+    $ref: ./volume-snapshots.yaml#/paths/~1api~1v1~1volume-snapshots
+  /api/v1/volume-snapshots/{volumeSnapshotId}:
+    $ref: ./volume-snapshots.yaml#/paths/~1api~1v1~1volume-snapshots~1{volumeSnapshotId}
+  /api/v1/volume-backups:
+    $ref: ./volume-backups.yaml#/paths/~1api~1v1~1volume-backups
+  /api/v1/volume-backups/{volumeBackupId}:
+    $ref: ./volume-backups.yaml#/paths/~1api~1v1~1volume-backups~1{volumeBackupId}
+  /api/v1/volume-backups/{volumeBackupId}:restore:
+    $ref: ./volume-backups.yaml#/paths/~1api~1v1~1volume-backups~1{volumeBackupId}:restore
+  /api/v1/quotas:
+    $ref: ./quotas.yaml#/paths/~1api~1v1~1quotas
+components:
+  securitySchemes:
+    scopedTokenAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  schemas:
+    RegionId:
+      $ref: ./common.yaml#/components/schemas/RegionId
+    AvailabilityZoneId:
+      $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+    VolumeTypeId:
+      $ref: ./common.yaml#/components/schemas/VolumeTypeId
+    VolumeId:
+      $ref: ./common.yaml#/components/schemas/VolumeId
+    VolumeAttachmentId:
+      $ref: ./common.yaml#/components/schemas/VolumeAttachmentId
+    VolumeSnapshotId:
+      $ref: ./common.yaml#/components/schemas/VolumeSnapshotId
+    VolumeBackupId:
+      $ref: ./common.yaml#/components/schemas/VolumeBackupId
+    Labels:
+      $ref: ./common.yaml#/components/schemas/Labels
+    SaleStatus:
+      $ref: ./common.yaml#/components/schemas/SaleStatus
+    BillingChoice:
+      $ref: ./common.yaml#/components/schemas/BillingChoice
+    BillingComponent:
+      $ref: ./common.yaml#/components/schemas/BillingComponent
+    BillingQuantity:
+      $ref: ./common.yaml#/components/schemas/BillingQuantity
+    BillingLineQuantity:
+      $ref: ./common.yaml#/components/schemas/BillingLineQuantity
+    BillingMeter:
+      $ref: ./common.yaml#/components/schemas/BillingMeter
+    CheckoutOptions:
+      $ref: ./common.yaml#/components/schemas/CheckoutOptions
+    FailureReason:
+      $ref: ./common.yaml#/components/schemas/FailureReason
+    LatestOperation:
+      $ref: ./common.yaml#/components/schemas/LatestOperation
+    VolumePerformance:
+      $ref: ./common.yaml#/components/schemas/VolumePerformance
+    RegionCapability:
+      $ref: ./capabilities.yaml#/components/schemas/RegionCapability
+    RegionCapabilityListResponseBody:
+      $ref: ./capabilities.yaml#/components/schemas/RegionCapabilityListResponseBody
+    VolumeMedium:
+      $ref: ./volume-types.yaml#/components/schemas/VolumeMedium
+    VolumeType:
+      $ref: ./volume-types.yaml#/components/schemas/VolumeType
+    VolumeTypeListResponseBody:
+      $ref: ./volume-types.yaml#/components/schemas/VolumeTypeListResponseBody
+    VolumeStatus:
+      $ref: ./volumes.yaml#/components/schemas/VolumeStatus
+    VolumeAttachmentRole:
+      $ref: ./volumes.yaml#/components/schemas/VolumeAttachmentRole
+    VolumeAttachmentStatus:
+      $ref: ./volumes.yaml#/components/schemas/VolumeAttachmentStatus
+    VolumeAttachmentTarget:
+      $ref: ./volumes.yaml#/components/schemas/VolumeAttachmentTarget
+    VolumeAttachment:
+      $ref: ./volumes.yaml#/components/schemas/VolumeAttachment
+    VolumeAttachmentListResponseBody:
+      $ref: ./volumes.yaml#/components/schemas/VolumeAttachmentListResponseBody
+    Volume:
+      $ref: ./volumes.yaml#/components/schemas/Volume
+    VolumeListResponseBody:
+      $ref: ./volumes.yaml#/components/schemas/VolumeListResponseBody
+    CreateVolumeRequestBody:
+      $ref: ./volumes.yaml#/components/schemas/CreateVolumeRequestBody
+    CreateVolumeResponseBody:
+      $ref: ./volumes.yaml#/components/schemas/CreateVolumeResponseBody
+    UpdateVolumeRequestBody:
+      $ref: ./volumes.yaml#/components/schemas/UpdateVolumeRequestBody
+    DeleteVolumeResponseBody:
+      $ref: ./volumes.yaml#/components/schemas/DeleteVolumeResponseBody
+    ResizeVolumeRequestBody:
+      $ref: ./volumes.yaml#/components/schemas/ResizeVolumeRequestBody
+    RetypeVolumeRequestBody:
+      $ref: ./volumes.yaml#/components/schemas/RetypeVolumeRequestBody
+    VolumeChangeResponseBody:
+      $ref: ./volumes.yaml#/components/schemas/VolumeChangeResponseBody
+    VolumeSnapshotStatus:
+      $ref: ./volume-snapshots.yaml#/components/schemas/VolumeSnapshotStatus
+    VolumeSnapshot:
+      $ref: ./volume-snapshots.yaml#/components/schemas/VolumeSnapshot
+    VolumeSnapshotListResponseBody:
+      $ref: ./volume-snapshots.yaml#/components/schemas/VolumeSnapshotListResponseBody
+    CreateVolumeSnapshotRequestBody:
+      $ref: ./volume-snapshots.yaml#/components/schemas/CreateVolumeSnapshotRequestBody
+    CreateVolumeSnapshotResponseBody:
+      $ref: ./volume-snapshots.yaml#/components/schemas/CreateVolumeSnapshotResponseBody
+    UpdateVolumeSnapshotRequestBody:
+      $ref: ./volume-snapshots.yaml#/components/schemas/UpdateVolumeSnapshotRequestBody
+    DeleteVolumeSnapshotResponseBody:
+      $ref: ./volume-snapshots.yaml#/components/schemas/DeleteVolumeSnapshotResponseBody
+    VolumeBackupStatus:
+      $ref: ./volume-backups.yaml#/components/schemas/VolumeBackupStatus
+    VolumeBackup:
+      $ref: ./volume-backups.yaml#/components/schemas/VolumeBackup
+    VolumeBackupListResponseBody:
+      $ref: ./volume-backups.yaml#/components/schemas/VolumeBackupListResponseBody
+    CreateVolumeBackupRequestBody:
+      $ref: ./volume-backups.yaml#/components/schemas/CreateVolumeBackupRequestBody
+    CreateVolumeBackupResponseBody:
+      $ref: ./volume-backups.yaml#/components/schemas/CreateVolumeBackupResponseBody
+    UpdateVolumeBackupRequestBody:
+      $ref: ./volume-backups.yaml#/components/schemas/UpdateVolumeBackupRequestBody
+    DeleteVolumeBackupResponseBody:
+      $ref: ./volume-backups.yaml#/components/schemas/DeleteVolumeBackupResponseBody
+    RestoreVolumeBackupRequestBody:
+      $ref: ./volume-backups.yaml#/components/schemas/RestoreVolumeBackupRequestBody
+    QuotaResourceType:
+      $ref: ./quotas.yaml#/components/schemas/QuotaResourceType
+    QuotaSource:
+      $ref: ./quotas.yaml#/components/schemas/QuotaSource
+    ProjectQuota:
+      $ref: ./quotas.yaml#/components/schemas/ProjectQuota
+    ProjectQuotaListResponseBody:
+      $ref: ./quotas.yaml#/components/schemas/ProjectQuotaListResponseBody

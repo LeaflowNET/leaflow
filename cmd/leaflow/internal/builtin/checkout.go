@@ -48,8 +48,8 @@ func newCheckoutCommand(ext *extension.Context) *cobra.Command {
 		Short: "Open or pay a Billing Checkout Session",
 		Long: `Build, open, or headlessly pay a Billing Checkout Session for a pending purchase.
 
-Purchases created on product services (such as compute, fleet, membership, canopy,
-mail, okdata, or swas) return a checkout_session_id.
+Purchases created on product services (such as compute, blockstorage, fabric, fleet,
+membership, canopy, mail, okdata, or swas) return a checkout_session_id.
 
 Browser checkout (default):
   Opens the hosted Leaflow Console checkout page to review pricing, apply promotion

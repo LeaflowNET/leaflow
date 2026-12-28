@@ -3,10 +3,10 @@
 ## Recommended Workflow
 
 1. **Discover catalog & pricing**:
-   - Read product catalog items (e.g. `compute/list-instance-types`, `compute/list-volume-types`, `swas/list-plans`, `fleet/list-plans`, `membership/list-plans`).
+   - Read product catalog items (e.g. `compute/list-instance-types`, `blockstorage/list-volume-types`, `swas/list-plans`, `fleet/list-plans`, `membership/list-plans`).
    - Look up active prices with `billing/search-prices` (or `billing/list-prices-by-plan`) and quote totals with `billing/query-quotes` (`QUERY /api/v1/quotes` with `{ billing_account_id?, currency?, quotes: [...] }`, reading `items[i].quote`).
 2. **Create a purchase (opens a Checkout Session)**:
-   - Call the product service directly (`compute/create-instance`, `fleet/create-subscription`, `membership/create-membership`, `canopy/create-enablement`, `mail/create-enablement`, `okdata/create-enablement`). Product services take no checkout options and always open a Billing Checkout Session.
+   - Call the product service directly (`compute/create-instance`, `blockstorage/create-volume`, `fabric/create-floating-ip`, `fabric/create-nat-gateway`, `fleet/create-subscription`, `membership/create-membership`, `canopy/create-enablement`, `mail/create-enablement`, `okdata/create-enablement`). Product services take no checkout options and always open a Billing Checkout Session.
    - For `swas/create-purchase`, purchases are created asynchronously: poll `swas/get-purchase` until `state` becomes `checkout_open`.
    - For renewing existing subscriptions together, call `billing/create-checkout-session`.
 3. **Complete checkout (browser or headless balance)**:

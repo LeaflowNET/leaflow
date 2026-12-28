@@ -3,7 +3,7 @@
 ## Prefer Fleet over Compute Instance Commands
 
 - **Fleet (`fleet/run-machine-command`)** is the primary way to run commands on machines. It runs as the logged-in user's own Fleet directory account (not `root`; passwordless `sudo` requires `fleet:machines.admin`). The machine must be online and advertise command capability.
-- **Legacy Cloud Instance Commands (`compute/run-instance-command`)** are being retired. They run over SSH with the project's key (requiring a running instance, public IP, and inbound TCP 22). If an instance is enrolled and online in Fleet, always use `fleet/run-machine-command` instead. On instances without Fleet, let the user know they should enroll/migrate to Fleet (requires outbound internet via an elastic IP or project NAT).
+- **Legacy Cloud Instance Commands (`compute/run-instance-command`)** are being retired. They run over SSH with the project's key (requiring a running instance, public IP, and inbound TCP 22). If an instance is enrolled and online in Fleet, always use `fleet/run-machine-command` instead. On instances without Fleet, let the user know they should enroll/migrate to Fleet (requires outbound internet via a floating IP or project NAT).
 
 ## Command Execution Rules
 

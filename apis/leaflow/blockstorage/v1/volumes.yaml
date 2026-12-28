@@ -1,0 +1,640 @@
+paths:
+  /api/v1/volumes:
+    get:
+      operationId: list-volumes
+      summary: List volumes
+      description: |-
+        Lists block storage volumes belonging to this project, including read-only volumes stewarded by another platform
+        service (`controller_type != null`). Filters combine with AND.
+      tags:
+        - volumes
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only volumes in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: availability_zone_id
+          in: query
+          required: false
+          description: Only volumes in this availability zone.
+          schema:
+            $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        - name: volume_type_id
+          in: query
+          required: false
+          description: Only volumes of this volume type.
+          schema:
+            $ref: ./common.yaml#/components/schemas/VolumeTypeId
+        - name: status
+          in: query
+          required: false
+          description: Only volumes currently in this lifecycle status.
+          schema:
+            $ref: "#/components/schemas/VolumeStatus"
+        - $ref: ./common.yaml#/components/parameters/SubscriptionIds
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-volume
+      summary: Create a volume
+      description: |-
+        Purchases and provisions a new block storage volume in the availability zone of `volume_type_id`. The volume
+        may be created empty or restored from at most one source (`volume_snapshot_id` or `volume_backup_id`; supplying
+        both is refused with 422 `BLOCKSTORAGE_VOLUME_SOURCE_CONFLICT`).
+
+        - **From a snapshot:** `volume_type_id` must belong to the snapshot's availability zone (422
+          `BLOCKSTORAGE_SNAPSHOT_OTHER_AVAILABILITY_ZONE`), and `size_gib` is required and must be at least the
+          snapshot's size.
+        - **From a backup:** `volume_type_id` may belong to any availability zone in the backup's region. `size_gib`
+          defaults to the backup's size when omitted and must not be smaller than it.
+
+        Offerings that are `sold_out` or `disabled` are rejected with 409 `BLOCKSTORAGE_VOLUME_TYPE_UNAVAILABLE`.
+        Returns 202 with the volume in `pending` state and its Billing Checkout Session identifier; no storage capacity
+        is allocated until checkout completes and the order is accepted.
+      tags:
+        - volumes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVolumeRequestBody"
+      responses:
+        "202":
+          description: Volume creation was accepted and checkout was initiated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateVolumeResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volumes/{volumeId}:
+    parameters:
+      - name: volumeId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+    get:
+      operationId: get-volume
+      summary: Retrieve a volume
+      tags:
+        - volumes
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-volume
+      summary: Update a volume
+      description: |-
+        Updates descriptive metadata (`name`, `description`, `labels`). Capacity changes use `:resize` and offering
+        migrations use `:retype`. Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when `controller_type` is
+        non-null.
+      tags:
+        - volumes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateVolumeRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Volume"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-volume
+      summary: Delete a volume
+      description: |-
+        Deletes the volume and initiates Billing cancellation for its subscription when billed.
+
+        Deletion is refused with:
+        - 409 `BLOCKSTORAGE_VOLUME_IN_USE` while the volume has any active attachment (detach it from its consumer
+          first, regardless of consumer type),
+        - 409 `BLOCKSTORAGE_VOLUME_HAS_SNAPSHOTS` while snapshots created from this volume still exist,
+        - 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when `controller_type` is non-null,
+        - 409 `BLOCKSTORAGE_PURCHASE_PENDING` while its initial purchase still awaits checkout or payment.
+      tags:
+        - volumes
+      responses:
+        "202":
+          description: Deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteVolumeResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volumes/{volumeId}:resize:
+    parameters:
+      - name: volumeId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+    post:
+      operationId: resize-volume
+      summary: Resize a volume
+      description: |-
+        Grows the volume to a larger `size_gib` within its volume type's allowed bounds and step. Shrinking is refused
+        with 422 `BLOCKSTORAGE_VOLUME_CANNOT_SHRINK`. Both detached and attached volumes may be resized; extend the guest
+        file system after `size_gib` reflects the new capacity. Pay-as-you-go volumes apply without a new Checkout
+        Session (`checkout_session_id` and `order_id` are null); prepaid volumes open a Billing Checkout Session.
+        Refused with 409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when `controller_type` is non-null or 409
+        `BLOCKSTORAGE_RESOURCE_BUSY` while another operation is in progress.
+      tags:
+        - volumes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResizeVolumeRequestBody"
+      responses:
+        "202":
+          description: Resize was accepted; the volume keeps its current size until applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeChangeResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volumes/{volumeId}:retype:
+    parameters:
+      - name: volumeId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+    post:
+      operationId: retype-volume
+      summary: Change the volume type of a volume
+      description: |-
+        Migrates a detached volume at its current capacity to another `available` volume type in the same region and
+        availability zone that admits the volume's size. Refused with 409 `BLOCKSTORAGE_VOLUME_IN_USE` while attached,
+        409 `BLOCKSTORAGE_RESOURCE_CONTROLLED` when `controller_type` is non-null, 409 `BLOCKSTORAGE_RESOURCE_BUSY` while
+        another operation is running, or 422 `BLOCKSTORAGE_RETYPE_SAME_TYPE` when targeting the current type.
+      tags:
+        - volumes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetypeVolumeRequestBody"
+      responses:
+        "202":
+          description: Retype was accepted; `volume_type_id` updates once migration completes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeChangeResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volumes/{volumeId}/attachments:
+    get:
+      operationId: list-volume-attachments
+      summary: List attachments of a volume
+      description: |-
+        Lists read-only attachment records linking this volume to compute instances, nodes, or other consumers.
+        Attachments are created and detached through the consuming service's API; any active attachment blocks direct
+        volume deletion with 409 `BLOCKSTORAGE_VOLUME_IN_USE`.
+      tags:
+        - volumes
+      parameters:
+        - name: volumeId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/VolumeId
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeAttachmentListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    VolumeStatus:
+      description: |-
+        Lifecycle status of a block storage volume.
+        `pending` while awaiting checkout or initial provisioning; `available` when ready and detached; `in_use` when
+        attached to one or more consumers; transitional operation states (`resizing`, `retyping`, `reverting`,
+        `attaching`, `detaching`, `suspending`, `resuming`, `deleting`) refuse concurrent mutations; `failed`, `error`,
+        and `deleted` are terminal or fault states.
+      type: string
+      enum:
+        - pending
+        - available
+        - in_use
+        - suspended
+        - resizing
+        - retyping
+        - reverting
+        - attaching
+        - detaching
+        - suspending
+        - resuming
+        - deleting
+        - deleted
+        - failed
+        - error
+    VolumeAttachmentRole:
+      description: Functional role of a volume attachment.
+      type: string
+      enum:
+        - boot
+        - data
+    VolumeAttachmentStatus:
+      description: Lifecycle state of a volume attachment.
+      type: string
+      enum:
+        - reserved
+        - attaching
+        - attached
+        - detaching
+        - released
+    VolumeAttachmentTarget:
+      description: Polymorphic consumer target to which a volume is attached (for example a compute instance or host node).
+      type: object
+      properties:
+        kind:
+          description: Consumer target kind (for example `instance` or `node`).
+          type: string
+          minLength: 1
+          maxLength: 64
+        id:
+          description: Canonical identifier of the attached consumer resource.
+          type: string
+          minLength: 1
+          maxLength: 128
+      required:
+        - kind
+        - id
+      additionalProperties: false
+    VolumeAttachment:
+      description: Read-only attachment linking a volume to an active consumer.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/VolumeAttachmentId
+          readOnly: true
+        volume_id:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+          readOnly: true
+        attached_to:
+          description: Polymorphic identity of the consumer attached to this volume.
+          allOf:
+            - $ref: "#/components/schemas/VolumeAttachmentTarget"
+          readOnly: true
+        instance_id:
+          description: Canonical instance identifier when `attached_to.kind` is `instance`; null for non-instance consumers.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        role:
+          $ref: "#/components/schemas/VolumeAttachmentRole"
+          readOnly: true
+        read_only:
+          description: Whether the volume is attached read-only.
+          type: boolean
+          readOnly: true
+        device_path:
+          description: Guest or host block device path assigned to this attachment (for example `/dev/vdb`); null until confirmed.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        status:
+          $ref: "#/components/schemas/VolumeAttachmentStatus"
+          readOnly: true
+        performance:
+          description: Provisioned performance limits captured when the attachment was established; null until attached.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/VolumePerformance
+            - type: "null"
+          readOnly: true
+        attached_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          readOnly: true
+        detached_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          readOnly: true
+        released_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          readOnly: true
+      required:
+        - id
+        - volume_id
+        - attached_to
+        - instance_id
+        - role
+        - read_only
+        - device_path
+        - status
+        - performance
+        - attached_at
+        - detached_at
+        - released_at
+      additionalProperties: false
+    VolumeAttachmentListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeAttachment"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    Volume:
+      description: Durable block storage volume residing in a single availability zone.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/VolumeId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        availability_zone_id:
+          $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        volume_type_id:
+          $ref: ./common.yaml#/components/schemas/VolumeTypeId
+        name:
+          type: string
+        description:
+          type: string
+        size_gib:
+          type: integer
+          format: int64
+          minimum: 1
+        performance:
+          $ref: ./common.yaml#/components/schemas/VolumePerformance
+        multi_attach:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/VolumeStatus"
+        failure_reason:
+          description: Failure reason when `status` is `failed`; null otherwise.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/FailureReason
+            - type: "null"
+        source_snapshot_id:
+          description: Snapshot this volume was restored from; null otherwise.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/VolumeSnapshotId
+            - type: "null"
+        source_backup_id:
+          description: Backup this volume was restored from; null otherwise.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/VolumeBackupId
+            - type: "null"
+        attachments:
+          description: Active attachments currently linked to this volume; empty when detached.
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeAttachment"
+          readOnly: true
+        subscription_id:
+          description: Billing subscription UUID backing this volume; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+        controller_type:
+          description: Platform controller kind stewarding this volume's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        latest_operation:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - availability_zone_id
+        - volume_type_id
+        - name
+        - description
+        - size_gib
+        - performance
+        - multi_attach
+        - status
+        - failure_reason
+        - source_snapshot_id
+        - source_backup_id
+        - attachments
+        - subscription_id
+        - controller_type
+        - controller_id
+        - latest_operation
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    VolumeListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Volume"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateVolumeRequestBody:
+      type: object
+      properties:
+        volume_type_id:
+          description: An `available` volume type; determines the volume's region and availability zone.
+          $ref: ./common.yaml#/components/schemas/VolumeTypeId
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        size_gib:
+          description: Requested volume capacity in GiB. Required unless restoring from `volume_backup_id`, in which case it defaults to the backup's size and must not be smaller than it.
+          type: integer
+          format: int64
+          minimum: 1
+        volume_snapshot_id:
+          description: Restore from this snapshot into a volume type of the snapshot's availability zone. Mutually exclusive with `volume_backup_id`.
+          $ref: ./common.yaml#/components/schemas/VolumeSnapshotId
+        volume_backup_id:
+          description: Restore from this volume backup into a volume type of any availability zone in the backup's region. Mutually exclusive with `volume_snapshot_id`.
+          $ref: ./common.yaml#/components/schemas/VolumeBackupId
+        multi_attach:
+          description: Enable simultaneous attachment to multiple consumers when supported by `volume_type_id`.
+          type: boolean
+          default: false
+        billing:
+          $ref: ./common.yaml#/components/schemas/BillingChoice
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - volume_type_id
+        - name
+        - billing
+      additionalProperties: false
+    CreateVolumeResponseBody:
+      type: object
+      properties:
+        volume:
+          $ref: "#/components/schemas/Volume"
+        checkout_session_id:
+          type: string
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume
+        - checkout_session_id
+        - order_id
+      additionalProperties: false
+    UpdateVolumeRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
+    DeleteVolumeResponseBody:
+      type: object
+      properties:
+        volume:
+          $ref: "#/components/schemas/Volume"
+        cancellation_id:
+          description: Billing cancellation UUID started for the volume's subscription; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume
+        - cancellation_id
+      additionalProperties: false
+    ResizeVolumeRequestBody:
+      type: object
+      properties:
+        size_gib:
+          description: New volume capacity in GiB. Must be strictly greater than the current size.
+          type: integer
+          format: int64
+          minimum: 1
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+      required:
+        - size_gib
+      additionalProperties: false
+    RetypeVolumeRequestBody:
+      type: object
+      properties:
+        volume_type_id:
+          description: Target `available` volume type in the same region and availability zone.
+          $ref: ./common.yaml#/components/schemas/VolumeTypeId
+        billing:
+          description: Optional Billing price override for the target volume type's plan when required by Billing.
+          $ref: ./common.yaml#/components/schemas/BillingChoice
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+      required:
+        - volume_type_id
+      additionalProperties: false
+    VolumeChangeResponseBody:
+      type: object
+      properties:
+        volume:
+          $ref: "#/components/schemas/Volume"
+        checkout_session_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - volume
+        - checkout_session_id
+        - order_id
+      additionalProperties: false

@@ -1,0 +1,479 @@
+paths:
+  /api/v1/ports:
+    get:
+      operationId: list-ports
+      summary: List ports
+      description: |-
+        Lists network ports in this project. Filters combine with AND. Both lifecycle stewardship
+        (`controller_type`, `controller_id`) and active device attachment (`device_owner`, `device_id`) are exposed
+        orthogonally on every port.
+      tags:
+        - ports
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only ports in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: network_id
+          in: query
+          required: false
+          description: Only ports in this network.
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+        - name: subnet_id
+          in: query
+          required: false
+          description: Only ports in this subnet.
+          schema:
+            $ref: ./common.yaml#/components/schemas/SubnetId
+        - name: device_owner
+          in: query
+          required: false
+          description: Only ports currently attached to this consumer owner kind (for example `compute:instance`).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: device_id
+          in: query
+          required: false
+          description: Only ports currently attached to this consumer resource identifier.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-port
+      summary: Create a port
+      description: |-
+        Creates an unattached network port in a subnet with a primary private IPv4 address (and an automatic primary
+        IPv6 address when the network has an active IPv6 prefix). Attach the port to a compute instance, workload, or
+        other consumer through the consuming service's API.
+      tags:
+        - ports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePortRequestBody"
+      responses:
+        "202":
+          description: The port was accepted and is being created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/ports/{portId}:
+    parameters:
+      - name: portId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/PortId
+    get:
+      operationId: get-port
+      summary: Retrieve a port
+      tags:
+        - ports
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-port
+      summary: Update a port
+      description: |-
+        Updates descriptive metadata (`name`, `labels`). Security groups are replaced via
+        `PUT /api/v1/ports/{portId}/security-groups` and secondary IPv4 addresses are managed under
+        `/api/v1/ports/{portId}/addresses`.
+
+        Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when `controller_type` is non-null.
+      tags:
+        - ports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePortRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-port
+      summary: Delete a port
+      description: |-
+        Deletes the port and releases its private addresses. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when
+        `controller_type` is non-null, or with 409 `FABRIC_PORT_IN_USE` when `device_owner` is non-null (detach the
+        port from its consumer first).
+      tags:
+        - ports
+      responses:
+        "202":
+          description: Deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/ports/{portId}/addresses:
+    post:
+      operationId: create-port-address
+      summary: Add a secondary IPv4 address to a port
+      description: |-
+        Adds a secondary private IPv4 address from the port's subnet, specified explicitly or chosen automatically.
+        Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when `controller_type` is non-null, or when the port's address
+        limit or subnet capacity is reached.
+      tags:
+        - ports
+      parameters:
+        - name: portId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/PortId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePortAddressRequestBody"
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/ports/{portId}/addresses/{addressId}:
+    delete:
+      operationId: delete-port-address
+      summary: Remove a secondary IPv4 address from a port
+      description: |-
+        Removes a secondary IPv4 address from the port. Primary IPv4 addresses and IPv6 addresses cannot be removed
+        individually. Refused while a floating IP is associated with the address (`FABRIC_RESOURCE_IN_USE`) or when
+        `controller_type` is non-null (409 `FABRIC_RESOURCE_CONTROLLED`).
+      tags:
+        - ports
+      parameters:
+        - name: portId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/PortId
+        - name: addressId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/PortAddressId
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/ports/{portId}/security-groups:
+    put:
+      operationId: replace-port-security-groups
+      summary: Replace security groups on a port
+      description: |-
+        Declaratively replaces the complete set of security groups attached to the port (one to five groups belonging
+        to the port's network). Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when `controller_type` is non-null.
+      tags:
+        - ports
+      parameters:
+        - name: portId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/PortId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplacePortSecurityGroupsRequestBody"
+      responses:
+        "202":
+          description: Security group replacement was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Port"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    PortStatus:
+      type: string
+      enum:
+        - pending
+        - available
+        - error
+        - updating_security_groups
+        - adding_address
+        - removing_address
+        - deleting
+    PortAddressRole:
+      type: string
+      enum:
+        - primary
+        - secondary
+    PortAddressState:
+      type: string
+      enum:
+        - reserved
+        - assigned
+        - released
+    PortAddress:
+      description: An IPv4 or IPv6 address assigned to a port.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/PortAddressId
+        subnet_id:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/SubnetId
+            - type: "null"
+        address:
+          type: string
+          minLength: 1
+          maxLength: 64
+        ip_version:
+          type: integer
+          format: int32
+          enum:
+            - 4
+            - 6
+        role:
+          $ref: "#/components/schemas/PortAddressRole"
+        state:
+          $ref: "#/components/schemas/PortAddressState"
+        assigned_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        released_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - id
+        - subnet_id
+        - address
+        - ip_version
+        - role
+        - state
+        - assigned_at
+        - released_at
+      additionalProperties: false
+    Port:
+      description: |-
+        A virtual network attachment point inside a network. Carries two orthogonal identity pairs:
+        - `controller_type` / `controller_id`: lifecycle stewardship; when non-null, direct mutation or deletion is
+          refused with 409 `FABRIC_RESOURCE_CONTROLLED`.
+        - `device_owner` / `device_id`: active consumer attachment; when non-null, deletion is refused with 409
+          `FABRIC_PORT_IN_USE`.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/PortId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        subnet_id:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/SubnetId
+            - type: "null"
+        name:
+          type: string
+        mac_address:
+          type:
+            - string
+            - "null"
+        qos_bandwidth_mbps:
+          type:
+            - integer
+            - "null"
+          format: int64
+          minimum: 0
+        security_group_ids:
+          type: array
+          items:
+            $ref: ./common.yaml#/components/schemas/SecurityGroupId
+        addresses:
+          type: array
+          items:
+            $ref: "#/components/schemas/PortAddress"
+        floating_ip_addresses:
+          description: Floating IPv4 addresses currently associated with addresses on this port.
+          type: array
+          items:
+            $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
+        controller_type:
+          description: Platform controller kind stewarding this port's lifecycle; null when user-controlled. Non-null blocks direct mutation with 409 `FABRIC_RESOURCE_CONTROLLED`.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        device_owner:
+          description: Active consumer kind currently attached to this port; null when unattached. Non-null blocks deletion with 409 `FABRIC_PORT_IN_USE`.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        device_id:
+          description: Active consumer resource identifier currently attached to this port; null when unattached.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        status:
+          $ref: "#/components/schemas/PortStatus"
+        latest_operation:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - network_id
+        - subnet_id
+        - name
+        - mac_address
+        - qos_bandwidth_mbps
+        - security_group_ids
+        - addresses
+        - floating_ip_addresses
+        - controller_type
+        - controller_id
+        - device_owner
+        - device_id
+        - status
+        - latest_operation
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    PortListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Port"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreatePortRequestBody:
+      type: object
+      properties:
+        subnet_id:
+          $ref: ./common.yaml#/components/schemas/SubnetId
+        name:
+          type: string
+          maxLength: 128
+        security_group_ids:
+          description: One to five security groups belonging to the subnet's network.
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            $ref: ./common.yaml#/components/schemas/SecurityGroupId
+        address:
+          description: Optional primary private IPv4 address within the subnet; allocated automatically when omitted.
+          $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - subnet_id
+        - security_group_ids
+      additionalProperties: false
+    UpdatePortRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
+    CreatePortAddressRequestBody:
+      type: object
+      properties:
+        address:
+          description: Optional secondary IPv4 address in the port's subnet; allocated automatically when omitted.
+          $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
+      additionalProperties: false
+    ReplacePortSecurityGroupsRequestBody:
+      type: object
+      properties:
+        security_group_ids:
+          description: Complete replacement set of one to five security groups in the port's network.
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            $ref: ./common.yaml#/components/schemas/SecurityGroupId
+      required:
+        - security_group_ids
+      additionalProperties: false

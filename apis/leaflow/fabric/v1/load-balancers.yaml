@@ -1,33 +1,28 @@
 paths:
-  /api/v2/load-balancers:
+  /api/v1/load-balancers:
     get:
-      summary: List load balancers
-      description: Lists Layer-4 Network Load Balancers (NLB) in this project.
       operationId: list-load-balancers
+      summary: List load balancers
+      description: Lists Layer-4 Network Load Balancers (NLB) in this project. Filters combine with AND.
       tags:
         - load-balancers
       parameters:
         - name: region_id
           in: query
           required: false
-          description: Only load balancers in this region.
-          explode: false
           schema:
-            $ref: ./identifiers.yaml#/components/schemas/RegionId
-        - name: virtual_private_cloud_id
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: network_id
           in: query
           required: false
-          description: Only load balancers in this virtual private cloud.
-          explode: false
           schema:
-            $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+            $ref: ./common.yaml#/components/schemas/NetworkId
         - name: subnet_id
           in: query
           required: false
-          description: Only load balancers in this subnet.
-          explode: false
           schema:
-            $ref: ./identifiers.yaml#/components/schemas/SubnetId
+            $ref: ./common.yaml#/components/schemas/SubnetId
+        - $ref: ./common.yaml#/components/parameters/SubscriptionIds
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -40,12 +35,11 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     post:
+      operationId: create-load-balancer
       summary: Create a load balancer
       description: |-
-        Creates a Layer-4 Network Load Balancer (NLB) in a virtual private cloud subnet. It receives a private IPv4 virtual IP (`vip_address`) inside `subnet_id` and forwards TCP, UDP, and SCTP traffic across healthy backend targets.
-
-        To expose the load balancer to the public internet, associate an elastic IP with it through `associate-elastic-ip`. Multiple listeners on different protocol/port combinations can forward traffic from a single public elastic IP to multiple private backend instances and ports.
-      operationId: create-load-balancer
+        Creates a Layer-4 Network Load Balancer (NLB) in a network subnet with a private IPv4 virtual IP (`vip_address`).
+        To expose the load balancer externally, associate a floating IP with it through `associate-floating-ip`.
       tags:
         - load-balancers
       requestBody:
@@ -56,25 +50,25 @@ paths:
               $ref: "#/components/schemas/CreateLoadBalancerRequestBody"
       responses:
         "202":
-          description: The load balancer was accepted and is being created.
+          description: Load balancer creation was accepted.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/LoadBalancer"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}:
+  /api/v1/load-balancers/{loadBalancerId}:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
     get:
-      summary: Retrieve a load balancer
       operationId: get-load-balancer
+      summary: Retrieve a load balancer
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
       responses:
         "200":
           description: OK
@@ -85,17 +79,11 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     patch:
-      summary: Update a load balancer
-      description: Changes descriptive fields (`name` and `description`) only. Refused while managed by another platform service (`LOAD_BALANCER_LEASED`).
       operationId: update-load-balancer
+      summary: Update a load balancer
+      description: Updates descriptive metadata (`name`, `description`, `labels`). Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when `controller_type` is non-null.
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
       requestBody:
         required: true
         content:
@@ -112,41 +100,35 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     delete:
+      operationId: delete-load-balancer
       summary: Delete a load balancer
       description: |-
-        Deletes the load balancer along with all of its listeners and backend target registrations.
-
-        Refused while an elastic IP is associated (`LOAD_BALANCER_ELASTIC_IP_ASSOCIATED`), while managed by another platform service (`LOAD_BALANCER_LEASED`), or while another operation runs (`COMPUTE_RESOURCE_BUSY`). Disassociate any elastic IP first.
-      operationId: delete-load-balancer
+        Deletes the load balancer along with its listeners and target registrations. Refused while a floating IP is
+        associated (`FABRIC_RESOURCE_IN_USE`) or when `controller_type` is non-null (409 `FABRIC_RESOURCE_CONTROLLED`).
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
       responses:
         "202":
-          description: Deletion was accepted. The load balancer is `deleting` until removed.
+          description: Deletion was accepted.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/LoadBalancer"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}/listeners:
+  /api/v1/load-balancers/{loadBalancerId}/listeners:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
     get:
-      summary: List listeners of a load balancer
       operationId: list-load-balancer-listeners
+      summary: List listeners of a load balancer
       tags:
         - load-balancers
       parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -159,20 +141,14 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     post:
+      operationId: create-load-balancer-listener
       summary: Create a load balancer listener
       description: |-
-        Adds a protocol/port listener with optional health checks to this load balancer. `(protocol, protocol_port)` must be unique on the load balancer (409 `LOAD_BALANCER_LISTENER_CONFLICT`).
-
-        The load balancer enters `updating` until the listener is ready.
-      operationId: create-load-balancer-listener
+        Adds a protocol/port listener with optional health checks to this load balancer. `(protocol, protocol_port)`
+        must be unique on the load balancer. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a
+        non-null `controller_type`.
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
       requestBody:
         required: true
         content:
@@ -188,23 +164,23 @@ paths:
                 $ref: "#/components/schemas/LoadBalancerListener"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}:
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
+      - name: listenerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
     get:
-      summary: Retrieve a load balancer listener
       operationId: get-load-balancer-listener
+      summary: Retrieve a load balancer listener
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
-        - name: listenerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
       responses:
         "200":
           description: OK
@@ -215,22 +191,11 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     patch:
-      summary: Update a load balancer listener
-      description: Changes descriptive metadata (`name`) only. To modify `allowed_cidrs`, `health_check`, or `admin_state_up`, use `:configure`.
       operationId: update-load-balancer-listener
+      summary: Update a load balancer listener
+      description: Updates descriptive metadata (`name`). Use `:configure` for data-plane settings. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a non-null `controller_type`.
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
-        - name: listenerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
       requestBody:
         required: true
         content:
@@ -247,22 +212,11 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     delete:
-      summary: Delete a load balancer listener
-      description: Deletes the listener, its health check, and its backend target registrations.
       operationId: delete-load-balancer-listener
+      summary: Delete a load balancer listener
+      description: Deletes the listener, its health check, and its targets. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a non-null `controller_type`.
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
-        - name: listenerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
       responses:
         "202":
           description: Listener deletion was accepted.
@@ -272,23 +226,22 @@ paths:
                 $ref: "#/components/schemas/LoadBalancerListener"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}:configure:
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}:configure:
     parameters:
       - name: loadBalancerId
         in: path
         required: true
         schema:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
       - name: listenerId
         in: path
         required: true
         schema:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
     post:
-      summary: Reconfigure a load balancer listener
-      description: |-
-        Updates data-plane settings of the listener (`allowed_cidrs`, `health_check`, and/or `admin_state_up`). Omit a field to keep its current value; set `health_check` to `null` to disable health checking, or set `allowed_cidrs` to `[]` to allow all sources.
       operationId: configure-load-balancer-listener
+      summary: Reconfigure a load balancer listener
+      description: Updates data-plane settings (`allowed_cidrs`, `health_check`, `admin_state_up`) of the listener. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a non-null `controller_type`.
       tags:
         - load-balancers
       requestBody:
@@ -299,30 +252,31 @@ paths:
               $ref: "#/components/schemas/ConfigureLoadBalancerListenerRequestBody"
       responses:
         "202":
-          description: Listener reconfiguration was accepted.
+          description: Reconfiguration was accepted.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/LoadBalancerListener"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets:
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
+      - name: listenerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
     get:
-      summary: List targets of a load balancer listener
       operationId: list-load-balancer-targets
+      summary: List targets of a load balancer listener
       tags:
         - load-balancers
       parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
-        - name: listenerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
         - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
       responses:
@@ -335,23 +289,11 @@ paths:
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     post:
-      summary: Add a backend target to a listener
-      description: |-
-        Registers a backend IPv4 target in the same virtual private cloud to receive traffic from this listener on `protocol_port`. Specify either a managed `network_interface_address_id` or an explicit `(subnet_id, address)` pair. Duplicate `(address, protocol_port)` targets on the same listener are refused with 409 `LOAD_BALANCER_TARGET_CONFLICT`.
       operationId: create-load-balancer-target
+      summary: Add a backend target to a listener
+      description: Registers a backend IPv4 target in the load balancer's network. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a non-null `controller_type`.
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
-        - name: listenerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
       requestBody:
         required: true
         content:
@@ -367,22 +309,22 @@ paths:
                 $ref: "#/components/schemas/LoadBalancerTarget"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}:replaceTargets:
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}:replaceTargets:
     parameters:
       - name: loadBalancerId
         in: path
         required: true
         schema:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
       - name: listenerId
         in: path
         required: true
         schema:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
     post:
-      summary: Replace all backend targets of a listener
-      description: Declaratively replaces the full set of backend targets on this listener. Targets omitted from `targets` are removed; new targets are added.
       operationId: replace-load-balancer-listener-targets
+      summary: Replace all backend targets of a listener
+      description: Declaratively replaces the full backend target set of this listener. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a non-null `controller_type`.
       tags:
         - load-balancers
       requestBody:
@@ -400,28 +342,29 @@ paths:
                 $ref: "#/components/schemas/LoadBalancerListener"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets/{targetId}:
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets/{targetId}:
+    parameters:
+      - name: loadBalancerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
+      - name: listenerId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
+      - name: targetId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/LoadBalancerTargetId
     delete:
-      summary: Remove a backend target from a listener
       operationId: delete-load-balancer-target
+      summary: Remove a backend target from a listener
+      description: Removes a backend target from this listener. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the load balancer has a non-null `controller_type`.
       tags:
         - load-balancers
-      parameters:
-        - name: loadBalancerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
-        - name: listenerId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
-        - name: targetId
-          in: path
-          required: true
-          schema:
-            $ref: ./identifiers.yaml#/components/schemas/LoadBalancerTargetId
       responses:
         "202":
           description: Target removal was accepted.
@@ -434,22 +377,21 @@ paths:
 components:
   schemas:
     LoadBalancerType:
-      description: Layer-4 Network Load Balancer (NLB) supporting TCP, UDP, and SCTP listeners.
       type: string
       enum:
         - network
+        - application
     LoadBalancerStatus:
-      description: "`pending` until created, then `available`. `updating` or `deleting` is shown while an operation runs. `error` means provisioning failed."
       type: string
       enum:
         - pending
         - available
+        - suspended
         - updating
         - deleting
         - error
         - deleted
     LoadBalancerOperatingStatus:
-      description: Observed data-plane health state.
       type: string
       enum:
         - online
@@ -464,7 +406,6 @@ components:
         - udp
         - sctp
     LoadBalancerAlgorithm:
-      description: Load distribution algorithm across healthy targets (`source_ip_port` uses equal-cost 5-tuple hash affinity).
       type: string
       enum:
         - source_ip_port
@@ -474,34 +415,29 @@ components:
         - tcp
         - udp_connect
     LoadBalancerHealthCheck:
-      description: Active probe settings for monitoring backend targets on a listener.
       type: object
       properties:
         type:
           $ref: "#/components/schemas/LoadBalancerHealthCheckType"
         delay_seconds:
-          description: Probe interval in seconds.
           type: integer
           format: int32
           minimum: 1
           maximum: 3600
           default: 5
         timeout_seconds:
-          description: Probe timeout in seconds; must not exceed `delay_seconds`.
           type: integer
           format: int32
           minimum: 1
           maximum: 3600
           default: 3
         max_retries:
-          description: Consecutive successful probes required before marking a target online.
           type: integer
           format: int32
           minimum: 1
           maximum: 10
           default: 3
         max_retries_down:
-          description: Consecutive failed probes required before marking a target offline.
           type: integer
           format: int32
           minimum: 1
@@ -511,17 +447,19 @@ components:
         - type
       additionalProperties: false
     LoadBalancer:
-      description: Layer-4 Network Load Balancer (NLB) in a virtual private cloud subnet.
+      description: Managed load balancer anchored in a network subnet.
       type: object
       properties:
         id:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
         region_id:
-          $ref: ./identifiers.yaml#/components/schemas/RegionId
-        virtual_private_cloud_id:
-          $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+          $ref: ./common.yaml#/components/schemas/RegionId
+        network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
         subnet_id:
-          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/SubnetId
+            - type: "null"
         name:
           type: string
         description:
@@ -531,17 +469,17 @@ components:
         vip_address:
           description: Private IPv4 virtual IP allocated in `subnet_id`; null until provisioned.
           anyOf:
-            - $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+            - $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
             - type: "null"
-        elastic_ip_id:
-          description: Associated elastic IP providing public access; null when internal-only.
+        floating_ip_id:
+          description: Associated floating IP providing external access; null when internal-only.
           anyOf:
-            - $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
+            - $ref: ./common.yaml#/components/schemas/FloatingIpId
             - type: "null"
-        public_address:
-          description: Public IPv4 address of the associated elastic IP; null when internal-only.
+        floating_address:
+          description: External IPv4 address of the associated floating IP; null when internal-only.
           anyOf:
-            - $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+            - $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
             - type: "null"
         admin_state_up:
           type: boolean
@@ -549,16 +487,33 @@ components:
           $ref: "#/components/schemas/LoadBalancerStatus"
         operating_status:
           $ref: "#/components/schemas/LoadBalancerOperatingStatus"
-        lease:
-          description: Platform service currently managing this load balancer; null when user-managed.
-          anyOf:
-            - $ref: ./leases.yaml#/components/schemas/ResourceLease
-            - type: "null"
+        subscription_id:
+          description: Billing subscription UUID backing this load balancer; null when unbilled.
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+        controller_type:
+          description: Platform controller kind stewarding this load balancer's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
         latest_operation:
-          description: Most recent operation started on this load balancer; null when none has been recorded.
           anyOf:
-            - $ref: ./latest-operations.yaml#/components/schemas/LatestOperation
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
             - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
         created_at:
           type: string
           format: date-time
@@ -568,19 +523,22 @@ components:
       required:
         - id
         - region_id
-        - virtual_private_cloud_id
+        - network_id
         - subnet_id
         - name
         - description
         - type
         - vip_address
-        - elastic_ip_id
-        - public_address
+        - floating_ip_id
+        - floating_address
         - admin_state_up
         - status
         - operating_status
-        - lease
+        - subscription_id
+        - controller_type
+        - controller_id
         - latest_operation
+        - labels
         - created_at
         - updated_at
       additionalProperties: false
@@ -601,41 +559,51 @@ components:
       type: object
       properties:
         subnet_id:
-          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+          $ref: ./common.yaml#/components/schemas/SubnetId
         name:
           type: string
+          minLength: 1
           maxLength: 128
         description:
           type: string
-          maxLength: 255
+          maxLength: 512
         type:
           $ref: "#/components/schemas/LoadBalancerType"
           default: network
         vip_address:
           description: Optional private IPv4 virtual IP within `subnet_id`; allocated automatically when omitted.
-          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+          $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
+        billing:
+          description: Optional Billing price selection when the load balancer tier requires a subscription.
+          $ref: ./common.yaml#/components/schemas/BillingChoice
+        checkout:
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
       required:
         - subnet_id
       additionalProperties: false
     UpdateLoadBalancerRequestBody:
-      description: Descriptive fields of a load balancer; at least one must be provided.
       type: object
       properties:
         name:
           type: string
+          minLength: 1
           maxLength: 128
         description:
           type: string
-          maxLength: 255
+          maxLength: 512
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
       minProperties: 1
       additionalProperties: false
     LoadBalancerListener:
       type: object
       properties:
         id:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
         load_balancer_id:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
         name:
           type: string
         protocol:
@@ -648,7 +616,6 @@ components:
         algorithm:
           $ref: "#/components/schemas/LoadBalancerAlgorithm"
         allowed_cidrs:
-          description: Source CIDR allowlist; empty permits all sources.
           type: array
           items:
             type: string
@@ -714,7 +681,6 @@ components:
           $ref: "#/components/schemas/LoadBalancerAlgorithm"
           default: source_ip_port
         allowed_cidrs:
-          description: Optional source CIDR allowlist (for example `["203.0.113.0/24"]`); omit or pass empty to allow all sources.
           type: array
           maxItems: 64
           items:
@@ -732,27 +698,25 @@ components:
         - protocol_port
       additionalProperties: false
     UpdateLoadBalancerListenerRequestBody:
-      description: Descriptive fields of a listener; at least one must be provided.
       type: object
       properties:
         name:
           type: string
+          minLength: 1
           maxLength: 128
-      minProperties: 1
+      required:
+        - name
       additionalProperties: false
     ConfigureLoadBalancerListenerRequestBody:
-      description: Data-plane settings to update on a listener; at least one field must be provided.
       type: object
       properties:
         allowed_cidrs:
-          description: Replaces the source CIDR allowlist; pass an empty array to allow all sources.
           type: array
           maxItems: 64
           items:
             type: string
             maxLength: 43
         health_check:
-          description: Replaces the health check; pass null to disable health checking.
           anyOf:
             - $ref: "#/components/schemas/LoadBalancerHealthCheck"
             - type: "null"
@@ -763,29 +727,31 @@ components:
     LoadBalancerTargetType:
       type: string
       enum:
-        - network_interface_address
+        - port_address
         - ip_address
     LoadBalancerTarget:
       type: object
       properties:
         id:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerTargetId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerTargetId
         load_balancer_id:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerId
         listener_id:
-          $ref: ./identifiers.yaml#/components/schemas/LoadBalancerListenerId
+          $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
         name:
           type: string
         target_type:
           $ref: "#/components/schemas/LoadBalancerTargetType"
-        network_interface_address_id:
+        port_address_id:
           anyOf:
-            - $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+            - $ref: ./common.yaml#/components/schemas/PortAddressId
             - type: "null"
         subnet_id:
-          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/SubnetId
+            - type: "null"
         address:
-          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+          $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
         protocol_port:
           type: integer
           format: int32
@@ -809,7 +775,7 @@ components:
         - listener_id
         - name
         - target_type
-        - network_interface_address_id
+        - port_address_id
         - subnet_id
         - address
         - protocol_port
@@ -832,15 +798,18 @@ components:
         - items
         - pagination
       additionalProperties: false
-    NetworkInterfaceAddressLoadBalancerTargetInput:
-      description: A backend target referenced by its managed Compute network interface IPv4 address.
+    PortAddressLoadBalancerTargetInput:
       type: object
       properties:
+        target_type:
+          type: string
+          enum:
+            - port_address
         name:
           type: string
           maxLength: 128
-        network_interface_address_id:
-          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceAddressId
+        port_address_id:
+          $ref: ./common.yaml#/components/schemas/PortAddressId
         protocol_port:
           type: integer
           format: int32
@@ -850,20 +819,24 @@ components:
           type: boolean
           default: true
       required:
-        - network_interface_address_id
+        - target_type
+        - port_address_id
         - protocol_port
       additionalProperties: false
     IpAddressLoadBalancerTargetInput:
-      description: A backend target referenced by an explicit private IPv4 address in a subnet of the same virtual private cloud.
       type: object
       properties:
+        target_type:
+          type: string
+          enum:
+            - ip_address
         name:
           type: string
           maxLength: 128
         subnet_id:
-          $ref: ./identifiers.yaml#/components/schemas/SubnetId
+          $ref: ./common.yaml#/components/schemas/SubnetId
         address:
-          $ref: ./elastic-ips.yaml#/components/schemas/Ipv4HostAddress
+          $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
         protocol_port:
           type: integer
           format: int32
@@ -873,20 +846,24 @@ components:
           type: boolean
           default: true
       required:
+        - target_type
         - subnet_id
         - address
         - protocol_port
       additionalProperties: false
     CreateLoadBalancerTargetRequestBody:
-      description: Backend target specification; either a managed network interface address or an explicit subnet and private IPv4 address.
       oneOf:
-        - $ref: "#/components/schemas/NetworkInterfaceAddressLoadBalancerTargetInput"
+        - $ref: "#/components/schemas/PortAddressLoadBalancerTargetInput"
         - $ref: "#/components/schemas/IpAddressLoadBalancerTargetInput"
+      discriminator:
+        propertyName: target_type
+        mapping:
+          port_address: "#/components/schemas/PortAddressLoadBalancerTargetInput"
+          ip_address: "#/components/schemas/IpAddressLoadBalancerTargetInput"
     ReplaceLoadBalancerListenerTargetsRequestBody:
       type: object
       properties:
         targets:
-          description: Complete new set of backend targets for this listener.
           type: array
           maxItems: 256
           items:

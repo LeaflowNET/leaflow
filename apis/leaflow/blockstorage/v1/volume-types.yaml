@@ -1,0 +1,232 @@
+paths:
+  /api/v1/volume-types:
+    get:
+      operationId: list-volume-types
+      security:
+        - {}
+        - scopedTokenAuth: []
+      summary: List and search volume types
+      description: |-
+        Lists sellable block storage volume types ordered by `sort` and identifier, including `sold_out` offerings so
+        callers can inspect catalog tiers. Disabled offerings are omitted from listings while existing volumes using them
+        continue operating and can still be resized. No monetary prices are returned; query prices and quotes from Billing
+        using `plan_id` and `billing_component`. Filters combine with AND.
+      tags:
+        - volume-types
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only volume types in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: availability_zone_id
+          in: query
+          required: false
+          description: Only volume types available in this availability zone.
+          schema:
+            $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        - name: q
+          in: query
+          required: false
+          description: Search text matched against offering codes, names, and descriptions.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeTypeListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/volume-types/{volumeTypeId}:
+    get:
+      operationId: get-volume-type
+      security:
+        - {}
+        - scopedTokenAuth: []
+      summary: Get a volume type
+      description: Returns a volume type offering, including `disabled` offerings still referenced by existing volumes.
+      tags:
+        - volume-types
+      parameters:
+        - name: volumeTypeId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/VolumeTypeId
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VolumeType"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    VolumeMedium:
+      description: Storage media tier of a volume type.
+      type: string
+      enum:
+        - ssd
+        - hdd
+        - nvme
+    VolumeType:
+      description: |-
+        Block storage offering declaring capacity bounds, linear performance scaling parameters, multi-attach support,
+        commercial status, and Billing Plan references. For a volume of `size_gib`, provisioned IOPS is
+        `max(iops_min, min(iops_max, iops_base + size_gib * iops_per_gib))` and provisioned throughput is
+        `max(throughput_bytes_per_second_min, min(throughput_bytes_per_second_max, throughput_bytes_per_second_base + size_gib * throughput_bytes_per_second_per_gib))`.
+        No prices or monetary amounts are returned here; read prices from Billing using `plan_id` and `billing_component`.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/VolumeTypeId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        availability_zone_id:
+          $ref: ./common.yaml#/components/schemas/AvailabilityZoneId
+        code:
+          description: Stable machine-readable offering code within the region or availability zone (for example `ssd-gp3` or `nvme-io2`).
+          type: string
+          minLength: 1
+          maxLength: 64
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          minLength: 0
+          maxLength: 512
+        medium:
+          $ref: "#/components/schemas/VolumeMedium"
+        multi_attach:
+          description: Whether volumes of this type may be attached simultaneously to multiple consumers.
+          type: boolean
+        min_size_gib:
+          description: Minimum allowed volume capacity in GiB.
+          type: integer
+          format: int64
+          minimum: 1
+        max_size_gib:
+          description: Maximum allowed volume capacity in GiB.
+          type: integer
+          format: int64
+          minimum: 1
+        size_step_gib:
+          description: Required capacity increment step in GiB.
+          type: integer
+          format: int64
+          minimum: 1
+        iops_min:
+          description: Minimum IOPS floor; 0 indicates no floor beyond `iops_base`.
+          type: integer
+          format: int64
+          minimum: 0
+        iops_base:
+          description: Base IOPS before per-GiB scaling.
+          type: integer
+          format: int64
+          minimum: 0
+        iops_per_gib:
+          description: Additional IOPS granted per GiB of provisioned capacity; 0 indicates fixed IOPS.
+          type: integer
+          format: int64
+          minimum: 0
+        iops_max:
+          description: Upper IOPS ceiling for any volume size.
+          type: integer
+          format: int64
+          minimum: 1
+        throughput_bytes_per_second_min:
+          description: Minimum sequential throughput floor in bytes per second; 0 indicates no floor beyond base.
+          type: integer
+          format: int64
+          minimum: 0
+        throughput_bytes_per_second_base:
+          description: Base sequential throughput in bytes per second before per-GiB scaling.
+          type: integer
+          format: int64
+          minimum: 0
+        throughput_bytes_per_second_per_gib:
+          description: Additional sequential throughput in bytes per second per GiB of provisioned capacity.
+          type: integer
+          format: int64
+          minimum: 0
+        throughput_bytes_per_second_max:
+          description: Upper sequential throughput ceiling in bytes per second for any volume size.
+          type: integer
+          format: int64
+          minimum: 1
+        plan_id:
+          description: Billing Plan UUID for volumes of this type; null when no Billing plan is linked.
+          type:
+            - string
+            - "null"
+          format: uuid
+        billing_component:
+          description: Billing component describing how volumes of this type are quoted and metered; null when not configured for direct purchase.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/BillingComponent
+            - type: "null"
+        sale_status:
+          $ref: ./common.yaml#/components/schemas/SaleStatus
+        sort:
+          description: Display ordering priority (ascending).
+          type: integer
+          format: int32
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - availability_zone_id
+        - code
+        - name
+        - description
+        - medium
+        - multi_attach
+        - min_size_gib
+        - max_size_gib
+        - size_step_gib
+        - iops_min
+        - iops_base
+        - iops_per_gib
+        - iops_max
+        - throughput_bytes_per_second_min
+        - throughput_bytes_per_second_base
+        - throughput_bytes_per_second_per_gib
+        - throughput_bytes_per_second_max
+        - plan_id
+        - billing_component
+        - sale_status
+        - sort
+        - created_at
+        - updated_at
+      additionalProperties: false
+    VolumeTypeListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeType"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false

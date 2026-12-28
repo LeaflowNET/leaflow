@@ -1,0 +1,156 @@
+paths:
+  /api/v1/internet-lines:
+    get:
+      operationId: list-internet-lines
+      security:
+        - {}
+        - scopedTokenAuth: []
+      summary: List and search internet lines
+      description: |-
+        Lists external connectivity lines currently on sale. An internet line specifies the bandwidth range and Billing
+        Plan references used when purchasing floating IPs, NAT gateways, and routable IPv6 network prefixes. Prices and
+        commercial terms are read directly from Billing using the declared `BillingComponent` references. `q` searches
+        line names and descriptions; filters combine with AND and pagination is independent of them.
+      tags:
+        - internet-lines
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only internet lines in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: q
+          in: query
+          required: false
+          description: Search text matched against line names and descriptions.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternetLineListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/internet-lines/{internetLineId}:
+    get:
+      operationId: get-internet-line
+      security:
+        - {}
+        - scopedTokenAuth: []
+      summary: Get an internet line
+      description: Returns an internet line, including off-sale lines still referenced by existing floating IPs, NAT gateways, or IPv6 prefixes.
+      tags:
+        - internet-lines
+      parameters:
+        - name: internetLineId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/InternetLineId
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternetLine"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    InternetLine:
+      description: |-
+        External connectivity product catalog entry declaring selectable bandwidth bounds and Billing Plan references.
+        No prices or monetary amounts are returned here; read prices from Billing using `address_billing`,
+        `internet_billing`, and `ipv6_billing`.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/InternetLineId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          minLength: 0
+          maxLength: 255
+        address_billing:
+          description: Billing component for the address allocation of a floating IP or NAT gateway on this line.
+          allOf:
+            - $ref: ./common.yaml#/components/schemas/BillingComponent
+        internet_billing:
+          description: Billing component for the bandwidth or egress traffic of a floating IP or NAT gateway on this line.
+          allOf:
+            - $ref: ./common.yaml#/components/schemas/BillingComponent
+        ipv6_billing:
+          description: Billing component for routable IPv6 network prefixes on this line; null when this line does not offer IPv6.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/BillingComponent
+            - type: "null"
+        min_bandwidth_mbps:
+          description: Minimum selectable bandwidth ceiling in Mbps.
+          type: integer
+          format: int64
+          minimum: 1
+        max_bandwidth_mbps:
+          description: Maximum selectable bandwidth ceiling in Mbps.
+          type: integer
+          format: int64
+          minimum: 1
+        sale_status:
+          description: "`on_sale` accepts new purchases; `off_sale` rejects new purchases while existing resources continue operating."
+          type: string
+          enum:
+            - on_sale
+            - off_sale
+        traffic_sale_status:
+          description: Whether `internet_charge_type` `traffic` is accepted for new purchases or charge-type changes on this line (`INTERNET_LINE_TRAFFIC_UNAVAILABLE` when `off_sale`).
+          type: string
+          enum:
+            - on_sale
+            - off_sale
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - name
+        - description
+        - address_billing
+        - internet_billing
+        - ipv6_billing
+        - min_bandwidth_mbps
+        - max_bandwidth_mbps
+        - sale_status
+        - traffic_sale_status
+        - created_at
+        - updated_at
+      additionalProperties: false
+    InternetLineListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InternetLine"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false

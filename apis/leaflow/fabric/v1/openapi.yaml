@@ -1,0 +1,542 @@
+openapi: 3.2.1
+info:
+  title: Leaflow Fabric API
+  version: 1.0.0
+  description: |-
+    Software-defined networking primitives: private networks, prefixes, subnets, routes, peerings, ports, security
+    groups, virtual IPs, floating IPs with port forwarding, NAT gateways, load balancers, PrivateLink services and
+    endpoints, traffic usage, DDoS attack incidents, and regional quotas.
+
+    ## Authentication
+
+    Every authenticated operation requires a project-scoped bearer token; see `scopedTokenAuth`. The catalog reads of
+    regional capabilities (`/api/v1/capabilities`) and internet lines (`/api/v1/internet-lines`) also answer without a
+    token so callers can inspect availability and price products in Billing before signing in.
+
+    ## Conventions
+
+    - **Catalogs and pricing.** Region geographic metadata belongs to the Location API; Fabric exposes regional service
+      availability and Billing Plan references at `/api/v1/capabilities` and `/api/v1/internet-lines`. Fabric returns no
+      monetary prices; read prices and execute checkout through Billing.
+    - **Controller stewardship vs. active device attachment.** Resources stewarded by another platform service carry
+      read-only non-null `controller_type` and `controller_id`; direct mutation or deletion is refused with 409
+      `FABRIC_RESOURCE_CONTROLLED`. Independently, ports carry read-only `device_owner` and `device_id` identifying the
+      active consumer attached to the port; deleting an attached port is refused with 409 `FABRIC_PORT_IN_USE`.
+    - **Custom methods.** State-transitioning actions use `POST` on the resource path followed by `:` and the verb
+      (`:associate`, `:disassociate`, `:changeBandwidth`, `:changeChargeType`, `:accept`, `:reject`, `:bind`, `:unbind`,
+      `:configure`, `:replaceTargets`). Asynchronous operations return 202 and reflect progress in `status` and
+      `latest_operation`.
+    - **Identifiers.** Fabric resource IDs use the canonical TypeID prefixes declared in `common.yaml` (`net_`,
+      `netpfx_`, `subnet_`, `route_`, `peering_`, `port_`, `portaddr_`, `sg_`, `sgrule_`, `vip_`, `fip_`,
+      `fipbinding_`, `fipfwd_`, `nat_`, `lb_`, `lblistener_`, `lbtarget_`, `pls_`, `plslis_`, `ple_`, `plelis_`,
+      `line_`, `region_`, `attackincident_`). Project, order, checkout session, subscription, and Billing Plan
+      identifiers are UUIDs.
+servers:
+  - url: https://fabric.leaflow.cloud
+security:
+  - scopedTokenAuth: []
+tags:
+  - name: capabilities
+    description: Per-region Fabric feature availability and Billing Plan references.
+  - name: internet-lines
+    description: External connectivity catalog entries and Billing Plan references.
+  - name: networks
+    description: Isolated private Layer-3 networks and attached dual-stack CIDR prefixes.
+  - name: subnets
+    description: Network subnets and automatic dual-stack IPv6 slices.
+  - name: routes
+    description: Static, peering, and delegated network routes.
+  - name: peerings
+    description: Same-region cross-network peering connections.
+  - name: ports
+    description: Virtual network ports, secondary IPv4 addresses, and security group bindings.
+  - name: security-groups
+    description: Stateful firewall groups and rules.
+  - name: virtual-ips
+    description: Reserved private virtual IPv4 addresses that float across ports in a subnet.
+  - name: floating-ips
+    description: External IPv4 floating addresses, 1:1 associations, port forwardings, and bandwidth management.
+  - name: nat-gateways
+    description: Outbound IPv4 SNAT gateways for private networks.
+  - name: load-balancers
+    description: Layer-4 Network Load Balancers, listeners, health checks, and backend targets.
+  - name: private-link-services
+    description: Platform services available for private network connectivity within a region.
+  - name: private-link-endpoints
+    description: Private network endpoints connecting a subnet to a platform service over a dedicated private IPv4 address.
+  - name: observability
+    description: Outbound traffic usage summaries and DDoS attack mitigation incidents.
+  - name: quotas
+    description: Effective per-project regional network quotas.
+paths:
+  /api/v1/capabilities:
+    $ref: ./capabilities.yaml#/paths/~1api~1v1~1capabilities
+  /api/v1/internet-lines:
+    $ref: ./internet-lines.yaml#/paths/~1api~1v1~1internet-lines
+  /api/v1/internet-lines/{internetLineId}:
+    $ref: ./internet-lines.yaml#/paths/~1api~1v1~1internet-lines~1{internetLineId}
+  /api/v1/networks:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks
+  /api/v1/networks/{networkId}:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}
+  /api/v1/networks/{networkId}/free-subnet-cidr:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1free-subnet-cidr
+  /api/v1/networks/{networkId}/prefixes:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1prefixes
+  /api/v1/networks/{networkId}/prefixes/{prefixId}:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1prefixes~1{prefixId}
+  /api/v1/networks/{networkId}/subnets:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1subnets
+  /api/v1/networks/{networkId}/subnets/{subnetId}:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1subnets~1{subnetId}
+  /api/v1/networks/{networkId}/routes:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1routes
+  /api/v1/networks/{networkId}/routes/{routeId}:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1networks~1{networkId}~1routes~1{routeId}
+  /api/v1/peerings:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1peerings
+  /api/v1/peerings/{peeringId}:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1peerings~1{peeringId}
+  /api/v1/peerings/{peeringId}:accept:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1peerings~1{peeringId}:accept
+  /api/v1/peerings/{peeringId}:reject:
+    $ref: ./networks.yaml#/paths/~1api~1v1~1peerings~1{peeringId}:reject
+  /api/v1/ports:
+    $ref: ./ports.yaml#/paths/~1api~1v1~1ports
+  /api/v1/ports/{portId}:
+    $ref: ./ports.yaml#/paths/~1api~1v1~1ports~1{portId}
+  /api/v1/ports/{portId}/addresses:
+    $ref: ./ports.yaml#/paths/~1api~1v1~1ports~1{portId}~1addresses
+  /api/v1/ports/{portId}/addresses/{addressId}:
+    $ref: ./ports.yaml#/paths/~1api~1v1~1ports~1{portId}~1addresses~1{addressId}
+  /api/v1/ports/{portId}/security-groups:
+    $ref: ./ports.yaml#/paths/~1api~1v1~1ports~1{portId}~1security-groups
+  /api/v1/security-groups:
+    $ref: ./security-groups.yaml#/paths/~1api~1v1~1security-groups
+  /api/v1/security-groups/{securityGroupId}:
+    $ref: ./security-groups.yaml#/paths/~1api~1v1~1security-groups~1{securityGroupId}
+  /api/v1/security-groups/{securityGroupId}/rules:
+    $ref: ./security-groups.yaml#/paths/~1api~1v1~1security-groups~1{securityGroupId}~1rules
+  /api/v1/security-groups/{securityGroupId}/rules/{securityGroupRuleId}:
+    $ref: ./security-groups.yaml#/paths/~1api~1v1~1security-groups~1{securityGroupId}~1rules~1{securityGroupRuleId}
+  /api/v1/virtual-ips:
+    $ref: ./virtual-ips.yaml#/paths/~1api~1v1~1virtual-ips
+  /api/v1/virtual-ips/{virtualIpId}:
+    $ref: ./virtual-ips.yaml#/paths/~1api~1v1~1virtual-ips~1{virtualIpId}
+  /api/v1/virtual-ips/{virtualIpId}:bind:
+    $ref: ./virtual-ips.yaml#/paths/~1api~1v1~1virtual-ips~1{virtualIpId}:bind
+  /api/v1/virtual-ips/{virtualIpId}:unbind:
+    $ref: ./virtual-ips.yaml#/paths/~1api~1v1~1virtual-ips~1{virtualIpId}:unbind
+  /api/v1/floating-ips:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips
+  /api/v1/floating-ips/{floatingIpId}:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}
+  /api/v1/floating-ips/{floatingIpId}:associate:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}:associate
+  /api/v1/floating-ips/{floatingIpId}:disassociate:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}:disassociate
+  /api/v1/floating-ips/{floatingIpId}:changeBandwidth:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}:changeBandwidth
+  /api/v1/floating-ips/{floatingIpId}:changeChargeType:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}:changeChargeType
+  /api/v1/floating-ips/{floatingIpId}/port-forwardings:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}~1port-forwardings
+  /api/v1/floating-ips/{floatingIpId}/port-forwardings/{portForwardingId}:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}~1port-forwardings~1{portForwardingId}
+  /api/v1/floating-ips/{floatingIpId}/traffic-usage:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}~1traffic-usage
+  /api/v1/floating-ips/{floatingIpId}/attack-incidents:
+    $ref: ./floating-ips.yaml#/paths/~1api~1v1~1floating-ips~1{floatingIpId}~1attack-incidents
+  /api/v1/nat-gateways:
+    $ref: ./nat-gateways.yaml#/paths/~1api~1v1~1nat-gateways
+  /api/v1/nat-gateways/{natGatewayId}:
+    $ref: ./nat-gateways.yaml#/paths/~1api~1v1~1nat-gateways~1{natGatewayId}
+  /api/v1/nat-gateways/{natGatewayId}:changeBandwidth:
+    $ref: ./nat-gateways.yaml#/paths/~1api~1v1~1nat-gateways~1{natGatewayId}:changeBandwidth
+  /api/v1/nat-gateways/{natGatewayId}:changeChargeType:
+    $ref: ./nat-gateways.yaml#/paths/~1api~1v1~1nat-gateways~1{natGatewayId}:changeChargeType
+  /api/v1/nat-gateways/{natGatewayId}/traffic-usage:
+    $ref: ./nat-gateways.yaml#/paths/~1api~1v1~1nat-gateways~1{natGatewayId}~1traffic-usage
+  /api/v1/load-balancers:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers
+  /api/v1/load-balancers/{loadBalancerId}:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}
+  /api/v1/load-balancers/{loadBalancerId}/listeners:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}~1listeners
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}~1listeners~1{listenerId}
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}:configure:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}~1listeners~1{listenerId}:configure
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}~1listeners~1{listenerId}~1targets
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}:replaceTargets:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}~1listeners~1{listenerId}:replaceTargets
+  /api/v1/load-balancers/{loadBalancerId}/listeners/{listenerId}/targets/{targetId}:
+    $ref: ./load-balancers.yaml#/paths/~1api~1v1~1load-balancers~1{loadBalancerId}~1listeners~1{listenerId}~1targets~1{targetId}
+  /api/v1/private-link-services:
+    $ref: ./private-links.yaml#/paths/~1api~1v1~1private-link-services
+  /api/v1/private-link-services/{privateLinkServiceId}:
+    $ref: ./private-links.yaml#/paths/~1api~1v1~1private-link-services~1{privateLinkServiceId}
+  /api/v1/private-link-endpoints:
+    $ref: ./private-links.yaml#/paths/~1api~1v1~1private-link-endpoints
+  /api/v1/private-link-endpoints/{privateLinkEndpointId}:
+    $ref: ./private-links.yaml#/paths/~1api~1v1~1private-link-endpoints~1{privateLinkEndpointId}
+  /api/v1/attack-incidents:
+    $ref: ./observability.yaml#/paths/~1api~1v1~1attack-incidents
+  /api/v1/attack-incidents/{attackIncidentId}:
+    $ref: ./observability.yaml#/paths/~1api~1v1~1attack-incidents~1{attackIncidentId}
+  /api/v1/traffic-usage:
+    $ref: ./observability.yaml#/paths/~1api~1v1~1traffic-usage
+  /api/v1/quotas:
+    $ref: ./quotas.yaml#/paths/~1api~1v1~1quotas
+components:
+  securitySchemes:
+    scopedTokenAuth:
+      $ref: ../../type/v1/security.yaml#/components/securitySchemes/ScopedToken
+  schemas:
+    RegionId:
+      $ref: ./common.yaml#/components/schemas/RegionId
+    InternetLineId:
+      $ref: ./common.yaml#/components/schemas/InternetLineId
+    NetworkId:
+      $ref: ./common.yaml#/components/schemas/NetworkId
+    NetworkIdOrWildcard:
+      $ref: ./common.yaml#/components/schemas/NetworkIdOrWildcard
+    NetworkPrefixId:
+      $ref: ./common.yaml#/components/schemas/NetworkPrefixId
+    SubnetId:
+      $ref: ./common.yaml#/components/schemas/SubnetId
+    RouteId:
+      $ref: ./common.yaml#/components/schemas/RouteId
+    PeeringId:
+      $ref: ./common.yaml#/components/schemas/PeeringId
+    PortId:
+      $ref: ./common.yaml#/components/schemas/PortId
+    PortAddressId:
+      $ref: ./common.yaml#/components/schemas/PortAddressId
+    SecurityGroupId:
+      $ref: ./common.yaml#/components/schemas/SecurityGroupId
+    SecurityGroupIdOrWildcard:
+      $ref: ./common.yaml#/components/schemas/SecurityGroupIdOrWildcard
+    SecurityGroupRuleId:
+      $ref: ./common.yaml#/components/schemas/SecurityGroupRuleId
+    VirtualIpId:
+      $ref: ./common.yaml#/components/schemas/VirtualIpId
+    FloatingIpId:
+      $ref: ./common.yaml#/components/schemas/FloatingIpId
+    FloatingIpIdOrWildcard:
+      $ref: ./common.yaml#/components/schemas/FloatingIpIdOrWildcard
+    FloatingIpBindingId:
+      $ref: ./common.yaml#/components/schemas/FloatingIpBindingId
+    FloatingIpPortForwardingId:
+      $ref: ./common.yaml#/components/schemas/FloatingIpPortForwardingId
+    NatGatewayId:
+      $ref: ./common.yaml#/components/schemas/NatGatewayId
+    LoadBalancerId:
+      $ref: ./common.yaml#/components/schemas/LoadBalancerId
+    LoadBalancerListenerId:
+      $ref: ./common.yaml#/components/schemas/LoadBalancerListenerId
+    LoadBalancerTargetId:
+      $ref: ./common.yaml#/components/schemas/LoadBalancerTargetId
+    AttackIncidentId:
+      $ref: ./common.yaml#/components/schemas/AttackIncidentId
+    PrivateLinkServiceId:
+      $ref: ./common.yaml#/components/schemas/PrivateLinkServiceId
+    PrivateLinkServiceListenerId:
+      $ref: ./common.yaml#/components/schemas/PrivateLinkServiceListenerId
+    PrivateLinkEndpointId:
+      $ref: ./common.yaml#/components/schemas/PrivateLinkEndpointId
+    PrivateLinkEndpointListenerId:
+      $ref: ./common.yaml#/components/schemas/PrivateLinkEndpointListenerId
+    Ipv4HostAddress:
+      $ref: ./common.yaml#/components/schemas/Ipv4HostAddress
+    Labels:
+      $ref: ./common.yaml#/components/schemas/Labels
+    InternetChargeType:
+      $ref: ./common.yaml#/components/schemas/InternetChargeType
+    BillingChoice:
+      $ref: ./common.yaml#/components/schemas/BillingChoice
+    BillingComponent:
+      $ref: ./common.yaml#/components/schemas/BillingComponent
+    BillingQuantity:
+      $ref: ./common.yaml#/components/schemas/BillingQuantity
+    BillingLineQuantity:
+      $ref: ./common.yaml#/components/schemas/BillingLineQuantity
+    BillingMeter:
+      $ref: ./common.yaml#/components/schemas/BillingMeter
+    CheckoutOptions:
+      $ref: ./common.yaml#/components/schemas/CheckoutOptions
+    LatestOperation:
+      $ref: ./common.yaml#/components/schemas/LatestOperation
+    TrafficUsageInterval:
+      $ref: ./common.yaml#/components/schemas/TrafficUsageInterval
+    TrafficUsageBucket:
+      $ref: ./common.yaml#/components/schemas/TrafficUsageBucket
+    TrafficUsageListResponseBody:
+      $ref: ./common.yaml#/components/schemas/TrafficUsageListResponseBody
+    RegionCapability:
+      $ref: ./capabilities.yaml#/components/schemas/RegionCapability
+    RegionCapabilityListResponseBody:
+      $ref: ./capabilities.yaml#/components/schemas/RegionCapabilityListResponseBody
+    InternetLine:
+      $ref: ./internet-lines.yaml#/components/schemas/InternetLine
+    InternetLineListResponseBody:
+      $ref: ./internet-lines.yaml#/components/schemas/InternetLineListResponseBody
+    NetworkStatus:
+      $ref: ./networks.yaml#/components/schemas/NetworkStatus
+    Network:
+      $ref: ./networks.yaml#/components/schemas/Network
+    NetworkListResponseBody:
+      $ref: ./networks.yaml#/components/schemas/NetworkListResponseBody
+    CreateNetworkRequestBody:
+      $ref: ./networks.yaml#/components/schemas/CreateNetworkRequestBody
+    UpdateNetworkRequestBody:
+      $ref: ./networks.yaml#/components/schemas/UpdateNetworkRequestBody
+    FreeSubnetCidr:
+      $ref: ./networks.yaml#/components/schemas/FreeSubnetCidr
+    NetworkPrefixSourceType:
+      $ref: ./networks.yaml#/components/schemas/NetworkPrefixSourceType
+    NetworkPrefixState:
+      $ref: ./networks.yaml#/components/schemas/NetworkPrefixState
+    NetworkPrefix:
+      $ref: ./networks.yaml#/components/schemas/NetworkPrefix
+    NetworkPrefixListResponseBody:
+      $ref: ./networks.yaml#/components/schemas/NetworkPrefixListResponseBody
+    CreateNetworkPrefixRequestBody:
+      $ref: ./networks.yaml#/components/schemas/CreateNetworkPrefixRequestBody
+    CreateNetworkPrefixResponseBody:
+      $ref: ./networks.yaml#/components/schemas/CreateNetworkPrefixResponseBody
+    SubnetStatus:
+      $ref: ./networks.yaml#/components/schemas/SubnetStatus
+    Subnet:
+      $ref: ./networks.yaml#/components/schemas/Subnet
+    SubnetListResponseBody:
+      $ref: ./networks.yaml#/components/schemas/SubnetListResponseBody
+    CreateSubnetRequestBody:
+      $ref: ./networks.yaml#/components/schemas/CreateSubnetRequestBody
+    UpdateSubnetRequestBody:
+      $ref: ./networks.yaml#/components/schemas/UpdateSubnetRequestBody
+    NetworkRouteType:
+      $ref: ./networks.yaml#/components/schemas/NetworkRouteType
+    NetworkRoute:
+      $ref: ./networks.yaml#/components/schemas/NetworkRoute
+    NetworkRouteListResponseBody:
+      $ref: ./networks.yaml#/components/schemas/NetworkRouteListResponseBody
+    CreateNetworkRouteRequestBody:
+      $ref: ./networks.yaml#/components/schemas/CreateNetworkRouteRequestBody
+    NetworkPeeringAcceptance:
+      $ref: ./networks.yaml#/components/schemas/NetworkPeeringAcceptance
+    NetworkPeeringStatus:
+      $ref: ./networks.yaml#/components/schemas/NetworkPeeringStatus
+    NetworkPeering:
+      $ref: ./networks.yaml#/components/schemas/NetworkPeering
+    NetworkPeeringListResponseBody:
+      $ref: ./networks.yaml#/components/schemas/NetworkPeeringListResponseBody
+    CreateNetworkPeeringRequestBody:
+      $ref: ./networks.yaml#/components/schemas/CreateNetworkPeeringRequestBody
+    PortStatus:
+      $ref: ./ports.yaml#/components/schemas/PortStatus
+    PortAddressRole:
+      $ref: ./ports.yaml#/components/schemas/PortAddressRole
+    PortAddressState:
+      $ref: ./ports.yaml#/components/schemas/PortAddressState
+    PortAddress:
+      $ref: ./ports.yaml#/components/schemas/PortAddress
+    Port:
+      $ref: ./ports.yaml#/components/schemas/Port
+    PortListResponseBody:
+      $ref: ./ports.yaml#/components/schemas/PortListResponseBody
+    CreatePortRequestBody:
+      $ref: ./ports.yaml#/components/schemas/CreatePortRequestBody
+    UpdatePortRequestBody:
+      $ref: ./ports.yaml#/components/schemas/UpdatePortRequestBody
+    CreatePortAddressRequestBody:
+      $ref: ./ports.yaml#/components/schemas/CreatePortAddressRequestBody
+    ReplacePortSecurityGroupsRequestBody:
+      $ref: ./ports.yaml#/components/schemas/ReplacePortSecurityGroupsRequestBody
+    SecurityGroupStatus:
+      $ref: ./security-groups.yaml#/components/schemas/SecurityGroupStatus
+    SecurityGroupRuleDirection:
+      $ref: ./security-groups.yaml#/components/schemas/SecurityGroupRuleDirection
+    SecurityGroup:
+      $ref: ./security-groups.yaml#/components/schemas/SecurityGroup
+    SecurityGroupListResponseBody:
+      $ref: ./security-groups.yaml#/components/schemas/SecurityGroupListResponseBody
+    CreateSecurityGroupRequestBody:
+      $ref: ./security-groups.yaml#/components/schemas/CreateSecurityGroupRequestBody
+    UpdateSecurityGroupRequestBody:
+      $ref: ./security-groups.yaml#/components/schemas/UpdateSecurityGroupRequestBody
+    SecurityGroupRule:
+      $ref: ./security-groups.yaml#/components/schemas/SecurityGroupRule
+    SecurityGroupRuleListResponseBody:
+      $ref: ./security-groups.yaml#/components/schemas/SecurityGroupRuleListResponseBody
+    CreateSecurityGroupRuleRequestBody:
+      $ref: ./security-groups.yaml#/components/schemas/CreateSecurityGroupRuleRequestBody
+    VirtualIpStatus:
+      $ref: ./virtual-ips.yaml#/components/schemas/VirtualIpStatus
+    VirtualIp:
+      $ref: ./virtual-ips.yaml#/components/schemas/VirtualIp
+    VirtualIpListResponseBody:
+      $ref: ./virtual-ips.yaml#/components/schemas/VirtualIpListResponseBody
+    CreateVirtualIpRequestBody:
+      $ref: ./virtual-ips.yaml#/components/schemas/CreateVirtualIpRequestBody
+    UpdateVirtualIpRequestBody:
+      $ref: ./virtual-ips.yaml#/components/schemas/UpdateVirtualIpRequestBody
+    BindVirtualIpRequestBody:
+      $ref: ./virtual-ips.yaml#/components/schemas/BindVirtualIpRequestBody
+    UnbindVirtualIpRequestBody:
+      $ref: ./virtual-ips.yaml#/components/schemas/UnbindVirtualIpRequestBody
+    FloatingIpStatus:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpStatus
+    FloatingIpBindingState:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpBindingState
+    PortForwardingProtocol:
+      $ref: ./floating-ips.yaml#/components/schemas/PortForwardingProtocol
+    PortForwardingState:
+      $ref: ./floating-ips.yaml#/components/schemas/PortForwardingState
+    FloatingIpBinding:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpBinding
+    FloatingIp:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIp
+    FloatingIpListResponseBody:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpListResponseBody
+    CreateFloatingIpRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/CreateFloatingIpRequestBody
+    CreateFloatingIpResponseBody:
+      $ref: ./floating-ips.yaml#/components/schemas/CreateFloatingIpResponseBody
+    UpdateFloatingIpRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/UpdateFloatingIpRequestBody
+    DeleteFloatingIpResponseBody:
+      $ref: ./floating-ips.yaml#/components/schemas/DeleteFloatingIpResponseBody
+    PortAddressAssociationTarget:
+      $ref: ./floating-ips.yaml#/components/schemas/PortAddressAssociationTarget
+    LoadBalancerAssociationTarget:
+      $ref: ./floating-ips.yaml#/components/schemas/LoadBalancerAssociationTarget
+    AssociateFloatingIpRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/AssociateFloatingIpRequestBody
+    ChangeFloatingIpBandwidthRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/ChangeFloatingIpBandwidthRequestBody
+    FloatingIpChangeResponseBody:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpChangeResponseBody
+    ChangeFloatingIpChargeTypeRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/ChangeFloatingIpChargeTypeRequestBody
+    FloatingIpPortForwarding:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpPortForwarding
+    FloatingIpPortForwardingListResponseBody:
+      $ref: ./floating-ips.yaml#/components/schemas/FloatingIpPortForwardingListResponseBody
+    CreateFloatingIpPortForwardingRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/CreateFloatingIpPortForwardingRequestBody
+    UpdateFloatingIpPortForwardingRequestBody:
+      $ref: ./floating-ips.yaml#/components/schemas/UpdateFloatingIpPortForwardingRequestBody
+    NatGatewayStatus:
+      $ref: ./nat-gateways.yaml#/components/schemas/NatGatewayStatus
+    NatGateway:
+      $ref: ./nat-gateways.yaml#/components/schemas/NatGateway
+    NatGatewayListResponseBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/NatGatewayListResponseBody
+    CreateNatGatewayRequestBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/CreateNatGatewayRequestBody
+    CreateNatGatewayResponseBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/CreateNatGatewayResponseBody
+    UpdateNatGatewayRequestBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/UpdateNatGatewayRequestBody
+    ChangeNatGatewayBandwidthRequestBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/ChangeNatGatewayBandwidthRequestBody
+    NatGatewayChangeResponseBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/NatGatewayChangeResponseBody
+    ChangeNatGatewayChargeTypeRequestBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/ChangeNatGatewayChargeTypeRequestBody
+    DeleteNatGatewayResponseBody:
+      $ref: ./nat-gateways.yaml#/components/schemas/DeleteNatGatewayResponseBody
+    LoadBalancerType:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerType
+    LoadBalancerStatus:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerStatus
+    LoadBalancerOperatingStatus:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerOperatingStatus
+    LoadBalancerProtocol:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerProtocol
+    LoadBalancerAlgorithm:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerAlgorithm
+    LoadBalancerHealthCheckType:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerHealthCheckType
+    LoadBalancerHealthCheck:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerHealthCheck
+    LoadBalancer:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancer
+    LoadBalancerListResponseBody:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerListResponseBody
+    CreateLoadBalancerRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/CreateLoadBalancerRequestBody
+    UpdateLoadBalancerRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/UpdateLoadBalancerRequestBody
+    LoadBalancerListener:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerListener
+    LoadBalancerListenerListResponseBody:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerListenerListResponseBody
+    CreateLoadBalancerListenerRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/CreateLoadBalancerListenerRequestBody
+    UpdateLoadBalancerListenerRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/UpdateLoadBalancerListenerRequestBody
+    ConfigureLoadBalancerListenerRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/ConfigureLoadBalancerListenerRequestBody
+    LoadBalancerTargetType:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerTargetType
+    LoadBalancerTarget:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerTarget
+    LoadBalancerTargetListResponseBody:
+      $ref: ./load-balancers.yaml#/components/schemas/LoadBalancerTargetListResponseBody
+    PortAddressLoadBalancerTargetInput:
+      $ref: ./load-balancers.yaml#/components/schemas/PortAddressLoadBalancerTargetInput
+    IpAddressLoadBalancerTargetInput:
+      $ref: ./load-balancers.yaml#/components/schemas/IpAddressLoadBalancerTargetInput
+    CreateLoadBalancerTargetRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/CreateLoadBalancerTargetRequestBody
+    ReplaceLoadBalancerListenerTargetsRequestBody:
+      $ref: ./load-balancers.yaml#/components/schemas/ReplaceLoadBalancerListenerTargetsRequestBody
+    PrivateLinkProtocol:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkProtocol
+    PrivateLinkServiceStatus:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkServiceStatus
+    PrivateLinkServiceListener:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkServiceListener
+    PrivateLinkService:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkService
+    PrivateLinkServiceListResponseBody:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkServiceListResponseBody
+    PrivateLinkEndpointStatus:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkEndpointStatus
+    PrivateLinkEndpointListener:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkEndpointListener
+    PrivateLinkEndpoint:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkEndpoint
+    PrivateLinkEndpointListResponseBody:
+      $ref: ./private-links.yaml#/components/schemas/PrivateLinkEndpointListResponseBody
+    CreatePrivateLinkEndpointRequestBody:
+      $ref: ./private-links.yaml#/components/schemas/CreatePrivateLinkEndpointRequestBody
+    UpdatePrivateLinkEndpointRequestBody:
+      $ref: ./private-links.yaml#/components/schemas/UpdatePrivateLinkEndpointRequestBody
+    TrafficResourceType:
+      $ref: ./observability.yaml#/components/schemas/TrafficResourceType
+    AttackDirection:
+      $ref: ./observability.yaml#/components/schemas/AttackDirection
+    AttackIncidentStatus:
+      $ref: ./observability.yaml#/components/schemas/AttackIncidentStatus
+    AttackMitigationAction:
+      $ref: ./observability.yaml#/components/schemas/AttackMitigationAction
+    AttackEndSource:
+      $ref: ./observability.yaml#/components/schemas/AttackEndSource
+    ActiveAttackSummary:
+      $ref: ./observability.yaml#/components/schemas/ActiveAttackSummary
+    AttackIncident:
+      $ref: ./observability.yaml#/components/schemas/AttackIncident
+    AttackIncidentListResponseBody:
+      $ref: ./observability.yaml#/components/schemas/AttackIncidentListResponseBody
+    QuotaResourceType:
+      $ref: ./quotas.yaml#/components/schemas/QuotaResourceType
+    QuotaSource:
+      $ref: ./quotas.yaml#/components/schemas/QuotaSource
+    ProjectQuota:
+      $ref: ./quotas.yaml#/components/schemas/ProjectQuota
+    ProjectQuotaListResponseBody:
+      $ref: ./quotas.yaml#/components/schemas/ProjectQuotaListResponseBody

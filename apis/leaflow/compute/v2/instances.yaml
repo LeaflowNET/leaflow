@@ -2,7 +2,7 @@ paths:
   /api/v2/instances:
     get:
       summary: List instances
-      description: Every instance in the project, newest first.
+      description: Every instance in the project, newest first, including read-only instances managed by platform services (`managed_by != null`).
       operationId: list-instances
       tags:
         - instances
@@ -38,7 +38,7 @@ paths:
 
         The instances are created in the availability zone of their instance type, and the volumes bought with them have to be of volume types of that zone (422 `VOLUME_TYPE_OTHER_AVAILABILITY_ZONE`). The types have to have room for all of them, checked before anything is ordered: refused with 409 `INSTANCE_TYPE_SOLD_OUT` or `VOLUME_TYPE_SOLD_OUT` when a type takes no new orders for now, `INSTANCE_TYPE_CAPACITY_REACHED` or `VOLUME_TYPE_CAPACITY_REACHED` when what is sold of it is used up, `INSTANCE_TYPE_NO_HOST_ROOM` when no host of the zone can take the machine, `VOLUME_TYPE_NO_POOL_ROOM` when the storage of the zone cannot take the boot volume, and `INTERNET_LINE_EXHAUSTED` when the line of the new elastic IPs has fewer addresses left than instances. If capacity is full when the order is accepted, the instance is not created, ends `failed` with `provisioning_failed`, and its charge is refunded.
 
-        Choose an image or existing volume through boot_volume, and exactly one of network_interface_id or subnet_id. Existing network interfaces, boot volumes or elastic IPs require count=1. They are not held while the instance is pending; if one is no longer usable when the order is accepted, the instance ends `failed` with `provisioning_failed`. Any of them, and a private image, may still be being created after its own order was accepted: the instance is created once they exist, and if one of them is not created, the instance ends `failed` with `provisioning_failed` and its part of the order is refunded. One whose purchase still awaits checkout or payment is refused with `COMPUTE_PURCHASE_PENDING`. Image boots require boot_volume; existing volumes retain their own subscription. Each instance gets its own Billing subscription, with the boot volume, data volumes and elastic IP bought with it as items of it: they renew, renew automatically and expire with the machine as a whole, while each can still be changed or released alone. `checkout.auto_renew` turns automatic renewal on for each machine.
+        Choose an image or existing volume through boot_volume, and exactly one of network_interface_id or subnet_id. Existing network interfaces, boot volumes or elastic IPs require count=1. They are not held while the instance is pending; if one is no longer usable when the order is accepted, the instance ends `failed` with `provisioning_failed`. Any of them, and a private image, may still be being created after its own order was accepted: the instance is created once they exist, and if one of them is not created, the instance ends `failed` with `provisioning_failed` and its part of the order is refunded. One whose purchase still awaits checkout or payment is refused with `COMPUTE_PURCHASE_PENDING`. Referencing an existing boot volume, network interface, or elastic IP managed by another platform service is refused with 409 `VOLUME_LEASED`, `NETWORK_INTERFACE_LEASED`, or `ELASTIC_IP_LEASED`. Image boots require boot_volume; existing volumes retain their own subscription. Each instance gets its own Billing subscription, with the boot volume, data volumes and elastic IP bought with it as items of it: they renew, renew automatically and expire with the machine as a whole, while each can still be changed or released alone. `checkout.auto_renew` turns automatic renewal on for each machine.
 
         Instances of one request succeed or fail individually. Each instance, with its boot volume, network interface and elastic IP, is created or fails as a whole. Instances that were created are kept; each failed instance ends `failed` with `provisioning_failed`, its part of the order is refunded, and the order then ends `partially_completed`. An instance is delivered whole or not at all: when the customer cancels any of its order items before the order is accepted, it is not created, its remaining items are canceled and refunded, and it ends `failed` with `order_canceled`. Each instance is named after this request with a number appended.
 
@@ -95,7 +95,8 @@ paths:
         is for, as key-value pairs. Nothing on the platform reads them. **The whole set is replaced**: whatever is absent
         from the request is removed, and an empty object clears them all. Do not put credentials here.\n- `description` is
         a free-text note about this instance: what it runs, and what to be careful about before touching it. **The whole note
-        is replaced**; send an empty string to clear it. Do not put credentials here."
+        is replaced**; send an empty string to clear it. Do not put credentials here.\n\nRefused with 409 `INSTANCE_LEASED`
+        while managed by another platform service (`managed_by != null`)."
       operationId: update-instance
       tags:
         - instances
@@ -132,7 +133,7 @@ paths:
         with it, or detached and kept when an existing interface was supplied.
 
         An instance being captured as a private image cannot be released. Wait for the capture to finish, or delete
-        that image first.
+        that image first. Refused with 409 `INSTANCE_LEASED` while managed by another platform service (`managed_by != null`).
 
         Refused with `COMPUTE_PURCHASE_PENDING` while the purchase that created it still awaits checkout or payment;
         `metadata.checkout_session_id` names its Checkout Session and `metadata.order_id` its order once checkout created
@@ -180,7 +181,7 @@ paths:
       description: |-
         Changes the instance's type **cold**, through a change of its subscription item purchased in Billing: the instance has to be stopped, and is refused with 409 `INSTANCE_RESIZE_REQUIRES_STOP` otherwise. Its operating system is not booted for the change, and it is still stopped once the change is applied; start it when you are ready. If refused with 409 `INSTANCE_SHELVED`, start the instance once and stop it again. A target type that cannot hold what the instance already uses is refused before anything is ordered: fewer network interfaces than are attached with 409 `INSTANCE_RESIZE_NETWORK_INTERFACES_EXCEED`, fewer elastic IPs than are associated with 409 `INSTANCE_RESIZE_ELASTIC_IPS_EXCEED`, and less purchasable bandwidth than an associated elastic IP has with 409 `INSTANCE_BANDWIDTH_CEILING` naming it in `metadata.elastic_ip_id`. The request returns 202 with the instance and the Checkout Session for the change, including for metered terms. The instance keeps its usage type and period, priced with the target type's matching option; a target type without that option is refused with 409 `BILLING_OPTION_UNAVAILABLE`. During a free trial that began with a trial grant, the subscription has to stay within the plans and quantities of the trial offer, otherwise Billing refuses with 422 `BILLING_TRIAL_OFFER_EXCEEDED`. The resize starts once Billing accepts the order. Do not submit the change again after paying. After an uncertain response, look the Checkout Session up in Billing before submitting again.
 
-        The instance is `resizing` until the resize is applied, its Checkout Session expires or its order is canceled, so other operations and a second resize are refused with `COMPUTE_RESOURCE_BUSY` meanwhile. It keeps its current type until the resize is applied; the new type takes effect, and is billed from then on, when `instance_type_id` shows it. If checkout is not completed, the order is not accepted or the resize fails, the instance keeps its current type and Billing shows the outcome. A completed resize is final and cannot be reverted; to return to the previous type, submit another resize.
+        The instance is `resizing` until the resize is applied, its Checkout Session expires or its order is canceled, so other operations and a second resize are refused with `COMPUTE_RESOURCE_BUSY` meanwhile. It keeps its current type until the resize is applied; the new type takes effect, and is billed from then on, when `instance_type_id` shows it. If checkout is not completed, the order is not accepted or the resize fails, the instance keeps its current type and Billing shows the outcome. A completed resize is final and cannot be reverted; to return to the previous type, submit another resize. Refused with 409 `INSTANCE_LEASED` while managed by another platform service.
       operationId: resize-instance
       tags:
         - instances
@@ -216,7 +217,7 @@ paths:
         grew since it was last connected, the start connects its volumes afresh so that the boot volume runs at the performance
         of its new size: the instance is taken off its host for that moment and placed again. Only then can the start find
         no room in the zone; it is refused with 409 `INSTANCE_START_NO_HOST_ROOM`, or ends with the instance still stopped,
-        and can be tried again later."
+        and can be tried again later.\n\nRefused with 409 `INSTANCE_LEASED` while managed by another platform service."
       operationId: start-instance
       tags:
         - instances
@@ -245,7 +246,8 @@ paths:
         stopped by a suspension, for non-payment or by the platform, is not charged for compute while the suspension lasts.
         It is `stopping` until it is stopped. Stopping a stopped instance changes nothing.\n\nResizing is done on a stopped
         instance and only then. A stopped instance can also be rebuilt and have network interfaces and volumes attached and
-        detached; rescuing it needs it running."
+        detached; rescuing it needs it running.\n\nRefused with 409 `INSTANCE_LEASED` while managed by another platform
+        service."
       operationId: stop-instance
       tags:
         - instances
@@ -275,7 +277,8 @@ paths:
         uses the key the platform attaches to every instance at creation, so nothing has to be set up first. The instance
         must have applied that key at first boot, which images without a full cloud-init do not do.\n\n**Do not pass secrets
         in the command.** Read them from a file on the instance instead: neither the command nor its output is a confidential
-        channel.\n\nEach stream is capped at 1 MiB. Beyond that the rest is discarded and `truncated` is true."
+        channel.\n\nEach stream is capped at 1 MiB. Beyond that the rest is discarded and `truncated` is true.\n\nRefused
+        with 409 `INSTANCE_LEASED` while managed by another platform service."
       operationId: run-instance-command
       tags:
         - instances
@@ -307,7 +310,8 @@ paths:
         "Issues an address for the instance's VNC console, operated from a browser through a noVNC client. It does
         not require the instance to be reachable over the network, which makes it usable when a network misconfiguration prevents
         login.\n\nThe address is single-use and expires within minutes. Every request issues a new address, so request one
-        before each use and do not cache the response."
+        before each use and do not cache the response.\n\nRefused with 409 `INSTANCE_LEASED` while managed by another platform
+        service."
       operationId: create-instance-console-url
       tags:
         - instances
@@ -332,7 +336,7 @@ paths:
       description: |-
         The raw text the instance wrote to its serial console during boot and from the kernel. Useful for diagnosing boot failures and `cloud-init` user-data output without logging in.
 
-        Returns at most the trailing `lines` requested (200 by default, up to 1000) and truncates very large output to the most recent tail. Refused with 412 `INSTANCE_STILL_PENDING` while the instance is still being created, 412 `INSTANCE_SUSPENDED` while restricted or suspended, and 412 `INSTANCE_CONSOLE_UNAVAILABLE` when console output is unavailable for the instance.
+        Returns at most the trailing `lines` requested (200 by default, up to 1000) and truncates very large output to the most recent tail. Refused with 412 `INSTANCE_STILL_PENDING` while the instance is still being created, 412 `INSTANCE_SUSPENDED` while restricted or suspended, 412 `INSTANCE_CONSOLE_UNAVAILABLE` when console output is unavailable for the instance, and 409 `INSTANCE_LEASED` while managed by another platform service.
       operationId: get-instance-console-output
       tags:
         - instances
@@ -368,7 +372,7 @@ paths:
         instance must be running.\n\n**Not every image supports this.** Images whose `supports_password_reset` is false cannot,
         and a new password can then only be set by rebuilding the instance, which erases all data on the boot volume.\n\n\
         The request is also rejected when the image is marked as supported but the corresponding component has been removed
-        or stopped inside the instance."
+        or stopped inside the instance.\n\nRefused with 409 `INSTANCE_LEASED` while managed by another platform service."
       operationId: reset-instance-password
       tags:
         - instances
@@ -403,7 +407,7 @@ paths:
         a soft reboot is in progress, which is the way out of a soft reboot the instance never carried out. Any other request
         for an operation, including a second soft reboot, is refused with `COMPUTE_RESOURCE_BUSY` while the reboot is in progress.\n\
         \nAn instance suspended by the platform must be unsuspended first.\n\nThe instance is `rebooting` until the reboot
-        has finished."
+        has finished.\n\nRefused with 409 `INSTANCE_LEASED` while managed by another platform service."
       operationId: reboot-instance
       tags:
         - instances
@@ -439,7 +443,8 @@ paths:
         Any *other* withdrawn image is rejected with `IMAGE_RETIRED`, which is a change of image and therefore a new order.\n\
         \nA private image still being captured after its order was accepted can be named: the rebuild starts once the image
         is ready, and fails with `COMPUTE_RESOURCE_CREATION_FAILED`, the instance unchanged, if the capture fails.\n\nThe
-        instance is `rebuilding` until the rebuild has finished."
+        instance is `rebuilding` until the rebuild has finished.\n\nRefused with 409 `INSTANCE_LEASED` while managed by
+        another platform service."
       operationId: rebuild-instance
       tags:
         - instances
@@ -484,18 +489,20 @@ paths:
           content:
             application/json:
               schema:
-                $ref: ./volumes.yaml#/components/schemas/VolumeAttachmentList
+                $ref: "#/components/schemas/VolumeAttachmentList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     post:
       summary: Attach a volume
       description:
-        The volume must be in the same region and availability zone as the instance. Returns the volume; the
+        The volume must be in the same region and availability zone as the instance. Returns the instance; the
         instance is `attaching_volume` and the volume is `attaching` until the attachment is confirmed. Partition the
         volume and mount the file system inside the instance once it is attached. A volume still being created after its
         order was accepted can be attached right away; the attachment is accepted and goes ahead once the volume is
         created, and fails with `COMPUTE_RESOURCE_CREATION_FAILED` if the volume's creation fails. A volume whose
-        purchase still awaits checkout or payment is refused with `COMPUTE_PURCHASE_PENDING`.
+        purchase still awaits checkout or payment is refused with `COMPUTE_PURCHASE_PENDING`. Refused with 409
+        `INSTANCE_LEASED` if the instance is managed by another platform service, or 409 `VOLUME_LEASED` if the volume
+        is managed by another platform service.
       operationId: attach-instance-volume
       tags:
         - instances
@@ -510,14 +517,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: ./volumes.yaml#/components/schemas/AttachVolumeRequestBody
+              $ref: "#/components/schemas/AttachVolumeRequestBody"
       responses:
         "202":
           description: The attachment was accepted.
           content:
             application/json:
               schema:
-                $ref: ./volumes.yaml#/components/schemas/VolumeResource
+                $ref: "#/components/schemas/Instance"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v2/instances/{instanceId}/volumes/{volumeId}:
@@ -528,7 +535,9 @@ paths:
         that is being written to corrupts data.\n\nThe volume the instance boots from cannot be detached, whether it is the
         boot volume bought with the instance or a volume supplied as the existing boot_volume at launch. Such a request is
         refused with `INSTANCE_BOOT_VOLUME_LOCKED` and changes nothing; releasing the instance is what frees that volume.\n\
-        \nReturns the volume; the instance is `detaching_volume` and the volume is `detaching` until the volume is detached."
+        \nReturns the instance; the instance is `detaching_volume` and the volume is `detaching` until the volume is detached.\n\nRefused
+        with 409 `INSTANCE_LEASED` if the instance is managed by another platform service, or 409 `VOLUME_LEASED` if the
+        volume is managed by another platform service."
       operationId: detach-instance-volume
       tags:
         - instances
@@ -549,13 +558,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: ./volumes.yaml#/components/schemas/VolumeResource
+                $ref: "#/components/schemas/Instance"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/instances/{instanceId}/network-interfaces:
+  /api/v2/instances/{instanceId}/ports:
     get:
-      summary: List the network interfaces of an instance
-      operationId: list-instance-network-interfaces
+      summary: List the ports attached to an instance
+      operationId: list-instance-ports
       tags:
         - instances
       parameters:
@@ -572,19 +581,20 @@ paths:
           content:
             application/json:
               schema:
-                $ref: ./network-interfaces.yaml#/components/schemas/NetworkInterfaceAttachmentList
+                $ref: "#/components/schemas/PortAttachmentList"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
     post:
-      summary: Attach a network interface
+      summary: Attach a port
       description:
-        Returns the network interface; the instance is `attaching_network_interface` and the interface is
-        `attaching` until the attachment is confirmed. The instance has to be running or stopped; if refused with 409
-        `INSTANCE_SHELVED`, start the instance once first. A network interface still being created can be attached right
-        away, so an interface can be created and attached in two consecutive requests. The attachment is accepted and
-        goes ahead once the interface is created, and fails with `NETWORK_INTERFACE_UNAVAILABLE` if the interface's
-        creation fails. An instance still being created is refused with `INSTANCE_STILL_PENDING`.
-      operationId: attach-instance-network-interface
+        Returns the instance; the instance is `attaching_network_interface` and the port is `attaching` until the
+        attachment is confirmed. The instance has to be running or stopped; if refused with 409 `INSTANCE_SHELVED`,
+        start the instance once first. A port still being created can be attached right away, so a port can be created
+        and attached in two consecutive requests. The attachment is accepted and goes ahead once the port is created,
+        and fails with `NETWORK_INTERFACE_UNAVAILABLE` if the port's creation fails. An instance still being created is
+        refused with `INSTANCE_STILL_PENDING`. Refused with 409 `INSTANCE_LEASED` if the instance is managed by another
+        platform service, or 409 `NETWORK_INTERFACE_LEASED` if the port is managed by another platform service.
+      operationId: attach-instance-port
       tags:
         - instances
       parameters:
@@ -598,24 +608,26 @@ paths:
         content:
           application/json:
             schema:
-              $ref: ./network-interfaces.yaml#/components/schemas/AttachNetworkInterfaceRequestBody
+              $ref: "#/components/schemas/AttachPortRequestBody"
       responses:
         "202":
           description: The attachment was accepted.
           content:
             application/json:
               schema:
-                $ref: ./network-interfaces.yaml#/components/schemas/NetworkInterface
+                $ref: "#/components/schemas/Instance"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
-  /api/v2/instances/{instanceId}/network-interfaces/{networkInterfaceId}:
+  /api/v2/instances/{instanceId}/ports/{portId}:
     delete:
-      summary: Detach a network interface
+      summary: Detach a port
       description:
-        "The primary network interface cannot be detached; the instance would lose its network address. The instance
-        has to be running or stopped; if refused with 409 `INSTANCE_SHELVED`, start the instance once first.\n\nReturns the
-        network interface; the instance is `detaching_network_interface` and the interface is `detaching` until it is detached."
-      operationId: detach-instance-network-interface
+        "The primary port cannot be detached; the instance would lose its network address. The instance has to be
+        running or stopped; if refused with 409 `INSTANCE_SHELVED`, start the instance once first.\n\nReturns the
+        instance; the instance is `detaching_network_interface` and the port is `detaching` until it is detached.\n\nRefused
+        with 409 `INSTANCE_LEASED` if the instance is managed by another platform service, or 409 `NETWORK_INTERFACE_LEASED`
+        if the port is managed by another platform service."
+      operationId: detach-instance-port
       tags:
         - instances
       parameters:
@@ -624,18 +636,18 @@ paths:
           required: true
           schema:
             $ref: ./identifiers.yaml#/components/schemas/InstanceId
-        - name: networkInterfaceId
+        - name: portId
           in: path
           required: true
           schema:
-            $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceId
+            $ref: ./identifiers.yaml#/components/schemas/PortId
       responses:
         "202":
           description: The detachment was accepted.
           content:
             application/json:
               schema:
-                $ref: ./network-interfaces.yaml#/components/schemas/NetworkInterface
+                $ref: "#/components/schemas/Instance"
         default:
           $ref: ../../type/v1/error.yaml#/components/responses/Error
   /api/v2/instances/{instanceId}:rescue:
@@ -655,7 +667,8 @@ paths:
         created or last rebuilt with.\n\nA rescue the compute service could not boot leaves the instance as it was, or in
         `error`; request it again or reboot the instance.\n\nThe request does not name an image. The rescue image is the region's
         enabled rescue image for the architecture of the instance's boot volume. A region and architecture with no enabled
-        rescue image is refused with `RESCUE_IMAGE_NOT_CONFIGURED` (409)."
+        rescue image is refused with `RESCUE_IMAGE_NOT_CONFIGURED` (409).\n\nRefused with 409 `INSTANCE_LEASED` while
+        managed by another platform service."
       operationId: rescue-instance
       tags:
         - instances
@@ -679,7 +692,8 @@ paths:
       summary: Take an instance out of rescue mode
       description:
         Restores boot from the original boot volume. Completion is shown by the instance state, and the
-        instance is `unrescuing` until then.
+        instance is `unrescuing` until then. Refused with 409 `INSTANCE_LEASED` while managed by another platform
+        service.
       operationId: unrescue-instance
       tags:
         - instances
@@ -735,21 +749,23 @@ components:
           $ref: ./identifiers.yaml#/components/schemas/InstanceId
         image_id:
           description:
-            Non-empty when the instance was created from an image, public or private. `image_type` says which
-            collection holds it
+            Non-empty when the instance was created from an image (public, private, or platform). `image_type` says
+            which collection holds it
           anyOf:
             - $ref: ./identifiers.yaml#/components/schemas/ImageId
             - type: "null"
         image_type:
           description:
-            Which collection `image_id` belongs to. `public` means `/public-images`, `private` means
-            `/private-images`. Null when the instance boots from a volume and therefore has no image
+            Which collection `image_id` belongs to. `public` means `/public-images`, `private` means `/private-images`,
+            and `platform` means a platform-managed image used by managed instances. Null when the instance boots from a
+            volume and therefore has no image
           type:
             - string
             - "null"
           enum:
             - public
             - private
+            - platform
             -
         image:
           description:
@@ -793,14 +809,12 @@ components:
           type:
             - string
             - "null"
-        virtual_private_cloud_id:
+        network_id:
           anyOf:
-            - $ref: ./identifiers.yaml#/components/schemas/VirtualPrivateCloudId
+            - $ref: ./identifiers.yaml#/components/schemas/NetworkId
             - type: "null"
-        elastic_ip_addresses:
-          description:
-            Elastic IPv4 addresses associated with the primary network interface; an empty array when none
-            are associated
+        floating_ip_addresses:
+          description: Floating IPv4 addresses associated with the primary port; an empty array when none are associated.
           type: array
           items:
             type: string
@@ -946,6 +960,11 @@ components:
           anyOf:
             - $ref: ./latest-operations.yaml#/components/schemas/LatestOperation
             - type: "null"
+        managed_by:
+          description: Platform service managing this instance; absent or null when user-managed.
+          anyOf:
+            - $ref: ./managed-by.yaml#/components/schemas/ManagedBy
+            - type: "null"
         join_fleet:
           description:
             Whether the instance is configured to join Leaflow Fleet. The value is set at creation and
@@ -975,10 +994,10 @@ components:
         - description
         - region_id
         - availability_zone_id
-        - virtual_private_cloud_id
+        - network_id
         - subnet_id
         - private_ip
-        - elastic_ip_addresses
+        - floating_ip_addresses
         - ipv6_address
         - instance_type_id
         - image_id
@@ -1051,15 +1070,15 @@ components:
           maxItems: 16
           items:
             $ref: "#/components/schemas/NewDataVolume"
-        network_interface:
-          $ref: "#/components/schemas/PrimaryNetworkInterface"
-        elastic_ip:
+        port:
+          $ref: "#/components/schemas/PrimaryPort"
+        floating_ip:
           description:
-            "An elastic IP associated with the primary network interface **inside the creation**: if association\n\
-            fails, no instance is created. Associating afterwards is still possible\n(`associate-elastic-ip`), but then it
-            is two operations and a failure in between leaves an instance\n you cannot reach. Omitted, the instance has no
+            "A floating IP associated with the primary port **inside the creation**: if association fails, no instance
+            is created. Associating afterwards is still possible through Fabric (`associate-floating-ip`), but then it
+            is two operations and a failure in between leaves an instance you cannot reach. Omitted, the instance has no
             public address."
-          $ref: "#/components/schemas/InstanceElasticIp"
+          $ref: "#/components/schemas/InstanceFloatingIp"
         password:
           description:
             The login account's password. Omitted, only SSH keys log in, those the project shares and those
@@ -1482,20 +1501,19 @@ components:
         - volume_type_id
         - size_gib
       additionalProperties: false
-    PrimaryNetworkInterface:
+    PrimaryPort:
       description:
-        The instance's primary network interface, its network location. `new` creates one in a subnet,
-        deleted with the instance; `existing` uses one you already hold, detached and kept when the instance is
-        released.
+        The instance's primary port, its network location. `new` creates one in a subnet, deleted with the instance;
+        `existing` uses one you already hold, detached and kept when the instance is released.
       oneOf:
-        - $ref: "#/components/schemas/NewPrimaryNetworkInterface"
-        - $ref: "#/components/schemas/ExistingPrimaryNetworkInterface"
+        - $ref: "#/components/schemas/NewPrimaryPort"
+        - $ref: "#/components/schemas/ExistingPrimaryPort"
       discriminator:
         propertyName: type
         mapping:
-          new: "#/components/schemas/NewPrimaryNetworkInterface"
-          existing: "#/components/schemas/ExistingPrimaryNetworkInterface"
-    NewPrimaryNetworkInterface:
+          new: "#/components/schemas/NewPrimaryPort"
+          existing: "#/components/schemas/ExistingPrimaryPort"
+    NewPrimaryPort:
       type: object
       properties:
         type:
@@ -1503,12 +1521,12 @@ components:
           enum:
             - new
         subnet_id:
-          description: The subnet the interface is created in, in the instance type's region.
+          description: The subnet the port is created in, in the instance type's region.
           $ref: ./identifiers.yaml#/components/schemas/SubnetId
         security_group_ids:
           description:
-            The security groups of the interface, of the subnet's virtual private cloud. The default security
-            group is not applied automatically.
+            The security groups of the port, of the subnet's network. The default security group is not applied
+            automatically.
           type: array
           minItems: 1
           maxItems: 5
@@ -1519,36 +1537,36 @@ components:
         - subnet_id
         - security_group_ids
       additionalProperties: false
-    ExistingPrimaryNetworkInterface:
+    ExistingPrimaryPort:
       type: object
       properties:
         type:
           type: string
           enum:
             - existing
-        network_interface_id:
+        port_id:
           description:
-            An unattached network interface of this project in the instance type's region. It keeps its
-            security groups and any elastic IP associated with it. Only one instance may be created when used.
-          $ref: ./identifiers.yaml#/components/schemas/NetworkInterfaceId
+            An unattached port of this project in the instance type's region. It keeps its security groups and any
+            floating IP associated with it. Only one instance may be created when used.
+          $ref: ./identifiers.yaml#/components/schemas/PortId
       required:
         - type
-        - network_interface_id
+        - port_id
       additionalProperties: false
-    InstanceElasticIp:
+    InstanceFloatingIp:
       description:
-        "`new` buys an elastic IP in the instance's order; `existing` associates one you already hold. One address
-        is associated with one interface, so either creates only one instance."
+        "`new` buys a floating IP in the instance's order; `existing` associates one you already hold. One address is
+        associated with one port, so either creates only one instance."
       oneOf:
-        - $ref: "#/components/schemas/NewElasticIp"
-        - $ref: "#/components/schemas/ExistingElasticIp"
+        - $ref: "#/components/schemas/NewFloatingIp"
+        - $ref: "#/components/schemas/ExistingFloatingIp"
       discriminator:
         propertyName: type
         mapping:
-          new: "#/components/schemas/NewElasticIp"
-          existing: "#/components/schemas/ExistingElasticIp"
-    NewElasticIp:
-      description: One IPv4 elastic IP created with this bandwidth configuration in the instance's order.
+          new: "#/components/schemas/NewFloatingIp"
+          existing: "#/components/schemas/ExistingFloatingIp"
+    NewFloatingIp:
+      description: One IPv4 floating IP created with this bandwidth configuration in the instance's order.
       type: object
       properties:
         type:
@@ -1559,20 +1577,19 @@ components:
           $ref: ./identifiers.yaml#/components/schemas/InternetLineId
         bandwidth_mbps:
           description:
-            The ceiling on the traffic the address sends, in Mbit/s. Any whole number of Mbps within the
-            line's `min_bandwidth_mbps` and `max_bandwidth_mbps`, otherwise refused with
-            `INTERNET_LINE_BANDWIDTH_RANGE`.
+            The ceiling on the traffic the address sends, in Mbit/s. Any whole number of Mbps within the line's
+            `min_bandwidth_mbps` and `max_bandwidth_mbps`, otherwise refused with `INTERNET_LINE_BANDWIDTH_RANGE`.
           type: integer
           format: int64
           minimum: 1
           maximum: 1000
         internet_charge_type:
-          $ref: ./internet-lines.yaml#/components/schemas/InternetChargeType
+          $ref: ./billing-terms.yaml#/components/schemas/InternetChargeType
           default: bandwidth
         billing:
           description:
-            The selected Billing price for the internet item of the elastic IP. Required even when joining an
-            existing subscription; Billing checks compatibility.
+            The selected Billing price for the internet item of the floating IP. Required even when joining an existing
+            subscription; Billing checks compatibility.
           $ref: ./billing-terms.yaml#/components/schemas/BillingChoice
       required:
         - billing
@@ -1580,21 +1597,201 @@ components:
         - line_id
         - bandwidth_mbps
       additionalProperties: false
-    ExistingElasticIp:
+    ExistingFloatingIp:
       type: object
       properties:
         type:
           type: string
           enum:
             - existing
-        elastic_ip_id:
+        floating_ip_id:
           description:
-            An idle elastic IP of this project in the same region. It keeps its own bandwidth and Billing
-            subscription; changing its bandwidth is a separate operation.
-          $ref: ./identifiers.yaml#/components/schemas/ElasticIpId
+            An idle floating IP of this project in the same region. It keeps its own bandwidth and Billing subscription;
+            changing its bandwidth is a separate operation in Fabric.
+          $ref: ./identifiers.yaml#/components/schemas/FloatingIpId
       required:
         - type
-        - elastic_ip_id
+        - floating_ip_id
+      additionalProperties: false
+    AttachVolumeRequestBody:
+      description: |-
+        Attaches an existing volume to the instance. Attached volumes default to `on_instance_release: detach`;
+        separately billed prepaid volumes (whose `subscription_id` differs from the instance's) only allow
+        `on_instance_release: detach` (422 if `delete` is requested).
+      type: object
+      properties:
+        volume_id:
+          $ref: ./identifiers.yaml#/components/schemas/VolumeId
+      required:
+        - volume_id
+      additionalProperties: false
+    VolumePerformance:
+      description: Effective IOPS and throughput limits on a volume attachment.
+      type: object
+      properties:
+        iops:
+          type: integer
+          format: int64
+        throughput_bytes_per_second:
+          type: integer
+          format: int64
+      required:
+        - iops
+        - throughput_bytes_per_second
+      additionalProperties: false
+    VolumeAttachment:
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/InstanceVolumeId
+        instance_id:
+          $ref: ./identifiers.yaml#/components/schemas/InstanceId
+        volume_id:
+          $ref: ./identifiers.yaml#/components/schemas/VolumeId
+        role:
+          type: string
+          enum:
+            - boot
+            - data
+        on_instance_release:
+          description:
+            What releasing the instance does to this volume. `delete` deletes it together with the instance; `detach`
+            detaches it and leaves it to you.
+          type: string
+          enum:
+            - delete
+            - detach
+        state:
+          type: string
+          enum:
+            - reserved
+            - attached
+            - released
+        attached_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        detached_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        released_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        device:
+          type:
+            - string
+            - "null"
+        performance:
+          description: The volume's performance in effect on this attachment; null until attached.
+          anyOf:
+            - $ref: "#/components/schemas/VolumePerformance"
+            - type: "null"
+      required:
+        - id
+        - instance_id
+        - volume_id
+        - role
+        - on_instance_release
+        - state
+        - attached_at
+        - detached_at
+        - released_at
+        - device
+        - performance
+      additionalProperties: false
+    VolumeAttachmentList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VolumeAttachment"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    AttachPortRequestBody:
+      description: Attaches an existing Fabric port to the instance.
+      type: object
+      properties:
+        port_id:
+          $ref: ./identifiers.yaml#/components/schemas/PortId
+      required:
+        - port_id
+      additionalProperties: false
+    PortAttachment:
+      type: object
+      properties:
+        id:
+          $ref: ./identifiers.yaml#/components/schemas/InstancePortId
+        instance_id:
+          $ref: ./identifiers.yaml#/components/schemas/InstanceId
+        port_id:
+          $ref: ./identifiers.yaml#/components/schemas/PortId
+        role:
+          type: string
+          enum:
+            - primary
+            - secondary
+        on_instance_release:
+          description:
+            What releasing the instance does to this port. `delete` deletes it together with the instance; `detach`
+            detaches it and leaves it to you.
+          type: string
+          enum:
+            - delete
+            - detach
+        state:
+          type: string
+          enum:
+            - reserved
+            - attached
+            - released
+        attached_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        detached_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        released_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+      required:
+        - id
+        - instance_id
+        - port_id
+        - role
+        - on_instance_release
+        - state
+        - attached_at
+        - detached_at
+        - released_at
+      additionalProperties: false
+    PortAttachmentList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PortAttachment"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
       additionalProperties: false
     InstanceRestriction:
       description:

@@ -1,0 +1,1245 @@
+paths:
+  /api/v1/networks:
+    get:
+      operationId: list-networks
+      summary: List networks
+      description: Lists private networks in this project. Filter by `region_id` when needed.
+      tags:
+        - networks
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          description: Only networks in this region.
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-network
+      summary: Create a network
+      description: |-
+        Creates a private network and its default security group in the specified region. The default security group
+        permits outbound traffic and denies inbound traffic except path-MTU-discovery ICMP messages.
+      tags:
+        - networks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNetworkRequestBody"
+      responses:
+        "202":
+          description: The network creation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}:
+    parameters:
+      - name: networkId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+    get:
+      operationId: get-network
+      summary: Retrieve a network
+      tags:
+        - networks
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-network
+      summary: Update a network
+      description: |-
+        Updates descriptive metadata (`name`, `description`, `labels`). The primary IPv4 CIDR is immutable; attach
+        additional prefixes under `/api/v1/networks/{networkId}/prefixes`. Refused with 409 `FABRIC_RESOURCE_CONTROLLED`
+        when `controller_type` is non-null.
+      tags:
+        - networks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNetworkRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-network
+      summary: Delete a network
+      description: |-
+        Deletes the network along with its subnets, routes, security groups, and attached prefixes. Refused while any
+        ports, NAT gateways, load balancers, or active peerings remain in the network (`FABRIC_RESOURCE_IN_USE`), or
+        when `controller_type` is non-null (409 `FABRIC_RESOURCE_CONTROLLED`).
+      tags:
+        - networks
+      responses:
+        "202":
+          description: Deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/free-subnet-cidr:
+    get:
+      operationId: get-network-free-subnet-cidr
+      summary: Find a free subnet IPv4 CIDR
+      description: |-
+        Returns the lowest free IPv4 CIDR of the requested prefix length inside the network that does not overlap any
+        existing subnet. The range is not reserved; subnet creation validates availability again.
+      tags:
+        - networks
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+        - name: prefix_length
+          in: query
+          schema:
+            type: integer
+            format: int64
+            default: 24
+            minimum: 16
+            maximum: 30
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FreeSubnetCidr"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/prefixes:
+    get:
+      operationId: list-network-prefixes
+      summary: List network prefixes
+      description: Lists IPv4 and IPv6 CIDR prefixes attached to the network, or with `-` across all networks of the project.
+      tags:
+        - networks
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkIdOrWildcard
+        - name: ip_version
+          in: query
+          required: false
+          description: Filter by IP version (4 or 6).
+          schema:
+            type: integer
+            format: int32
+            enum:
+              - 4
+              - 6
+        - $ref: ./common.yaml#/components/parameters/SubscriptionIds
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPrefixListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-network-prefix
+      summary: Attach a network prefix
+      description: |-
+        Attaches an IPv4 or routable IPv6 CIDR prefix to the network.
+
+        - **IPv4 prefixes (`ip_version: 4`)**: Provide a private `cidr` that does not overlap existing prefixes of the
+          network. No Billing checkout is required (`checkout_session_id` and `order_id` are null).
+        - **IPv6 prefixes (`ip_version: 6`)**: Allocates a routable IPv6 prefix from the selected `internet_line_id`.
+          Existing and new subnets receive a /64 slice automatically, and ports receive an IPv6 address from their
+          subnet. Outbound IPv6 traffic is billed pay-as-you-go via Billing (`billing.price_id` is required); inbound
+          traffic is never charged.
+
+        Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the network has a non-null `controller_type`.
+      tags:
+        - networks
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNetworkPrefixRequestBody"
+      responses:
+        "202":
+          description: Prefix attachment was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateNetworkPrefixResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/prefixes/{prefixId}:
+    parameters:
+      - name: networkId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+      - name: prefixId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/NetworkPrefixId
+    get:
+      operationId: get-network-prefix
+      summary: Retrieve a network prefix
+      tags:
+        - networks
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPrefix"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-network-prefix
+      summary: Detach a network prefix
+      description: |-
+        Detaches a CIDR prefix from the network. Primary IPv4 prefixes cannot be detached while the network exists.
+        Detaching a billable IPv6 prefix cancels its Billing subscription and removes IPv6 subnet slices and port
+        addresses while preserving IPv4 configuration.
+
+        Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when the prefix or network has a non-null `controller_type`, or
+        with 409 `FABRIC_RESOURCE_IN_USE` when subnets still depend on a secondary IPv4 prefix.
+      tags:
+        - networks
+      responses:
+        "202":
+          description: Prefix detachment was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPrefix"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/subnets:
+    get:
+      operationId: list-subnets
+      summary: List subnets
+      description: Lists subnets of the network, or with `-` across all networks of the project.
+      tags:
+        - subnets
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkIdOrWildcard
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubnetListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-subnet
+      summary: Create a subnet
+      description: |-
+        Creates a subnet inside one of the network's IPv4 prefixes without overlapping existing subnets. When the
+        network has an active IPv6 prefix, the subnet automatically receives a /64 IPv6 CIDR. Refused with 409
+        `FABRIC_RESOURCE_CONTROLLED` when the network has a non-null `controller_type`.
+      tags:
+        - subnets
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSubnetRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subnet"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/subnets/{subnetId}:
+    parameters:
+      - name: networkId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+      - name: subnetId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/SubnetId
+    get:
+      operationId: get-subnet
+      summary: Get a subnet
+      tags:
+        - subnets
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subnet"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    patch:
+      operationId: update-subnet
+      summary: Update a subnet
+      description: Updates descriptive metadata (`name`, `labels`). Subnet CIDRs are immutable. Refused with 409 `FABRIC_RESOURCE_CONTROLLED` when `controller_type` is non-null.
+      tags:
+        - subnets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSubnetRequestBody"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subnet"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-subnet
+      summary: Delete a subnet
+      description: |-
+        Deletes the subnet. Refused while ports, virtual IPs, load balancers, or static routes targeting addresses in
+        the subnet remain (`FABRIC_RESOURCE_IN_USE`), or when `controller_type` is non-null (409
+        `FABRIC_RESOURCE_CONTROLLED`).
+      tags:
+        - subnets
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/routes:
+    get:
+      operationId: list-routes
+      summary: List routes
+      description: Lists routes of the network, or with `-` across all networks of the project, including peering and delegated routes.
+      tags:
+        - routes
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkIdOrWildcard
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkRouteListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-route
+      summary: Create a static route
+      description: |-
+        Adds a static route to the network. Rejects `0.0.0.0/0`, destinations matching an existing subnet CIDR, gateway
+        next hops, and destinations overlapping active peering routes. Refused with 409 `FABRIC_RESOURCE_CONTROLLED`
+        when the network has a non-null `controller_type`.
+      tags:
+        - routes
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNetworkRouteRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkRoute"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/networks/{networkId}/routes/{routeId}:
+    parameters:
+      - name: networkId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+      - name: routeId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/RouteId
+    get:
+      operationId: get-route
+      summary: Get a route
+      tags:
+        - routes
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkRoute"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-route
+      summary: Delete a static route
+      description: |-
+        Deletes a tenant static route. Routes are immutable; replace one by creating the new route and deleting the old
+        one. Peering routes and controller-stewarded routes are refused with 409 `FABRIC_RESOURCE_CONTROLLED`.
+      tags:
+        - routes
+      responses:
+        "204":
+          description: No Content
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/peerings:
+    get:
+      operationId: list-peerings
+      summary: List network peerings
+      description: Lists peering connections requested by or targeting networks in this project.
+      tags:
+        - peerings
+      parameters:
+        - name: region_id
+          in: query
+          required: false
+          schema:
+            $ref: ./common.yaml#/components/schemas/RegionId
+        - name: network_id
+          in: query
+          required: false
+          schema:
+            $ref: ./common.yaml#/components/schemas/NetworkId
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/Page
+        - $ref: ../../type/v1/pagination.yaml#/components/parameters/PageSize
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPeeringListResponseBody"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    post:
+      operationId: create-peering
+      summary: Create a network peering
+      description: |-
+        Requests IPv4 peering between two non-overlapping networks in the same region. The accepter project must call
+        `:accept` before connectivity is provisioned. Peering does not modify security groups or provide transitive
+        routing.
+      tags:
+        - peerings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateNetworkPeeringRequestBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPeering"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/peerings/{peeringId}:
+    parameters:
+      - name: peeringId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/PeeringId
+    get:
+      operationId: get-peering
+      summary: Get a network peering
+      tags:
+        - peerings
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPeering"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+    delete:
+      operationId: delete-peering
+      summary: Delete a network peering
+      description: Tears down the peering connection and removes its automatically installed peer routes.
+      tags:
+        - peerings
+      responses:
+        "202":
+          description: Deletion was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPeering"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/peerings/{peeringId}:accept:
+    parameters:
+      - name: peeringId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/PeeringId
+    post:
+      operationId: accept-peering
+      summary: Accept a network peering
+      description: |-
+        Accepts a pending peering request and starts provisioning connectivity. Only the accepter project may accept or
+        reject. Decisions are final once `acceptance` leaves `pending`.
+      tags:
+        - peerings
+      responses:
+        "202":
+          description: The peering was accepted and is being provisioned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPeering"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+  /api/v1/peerings/{peeringId}:reject:
+    parameters:
+      - name: peeringId
+        in: path
+        required: true
+        schema:
+          $ref: ./common.yaml#/components/schemas/PeeringId
+    post:
+      operationId: reject-peering
+      summary: Reject a network peering
+      description: Rejects a pending peering request without creating connectivity. Only the accepter project may reject.
+      tags:
+        - peerings
+      responses:
+        "200":
+          description: The peering was rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkPeering"
+        default:
+          $ref: ../../type/v1/error.yaml#/components/responses/Error
+components:
+  schemas:
+    NetworkStatus:
+      type: string
+      enum:
+        - creating
+        - available
+        - deleting
+        - failed
+    Network:
+      description: Isolated private Layer-3 network within a single region.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        name:
+          type: string
+        description:
+          type: string
+        ipv4_cidr:
+          description: Primary IPv4 CIDR of the network; null when no primary IPv4 CIDR is assigned.
+          type:
+            - string
+            - "null"
+        mtu:
+          description: Network MTU in bytes.
+          type: integer
+          format: int64
+          minimum: 1280
+          maximum: 9000
+        status:
+          $ref: "#/components/schemas/NetworkStatus"
+        controller_type:
+          description: Platform controller kind stewarding this network's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        latest_operation:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - name
+        - description
+        - ipv4_cidr
+        - mtu
+        - status
+        - controller_type
+        - controller_id
+        - latest_operation
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    NetworkListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Network"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateNetworkRequestBody:
+      type: object
+      properties:
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        ipv4_cidr:
+          description: RFC 1918 private IPv4 CIDR with prefix length between /8 and /24, for example `10.0.0.0/16`.
+          type: string
+          minLength: 1
+          maxLength: 32
+        mtu:
+          description: Network MTU in bytes. Defaults to 1500; supported values are listed by `/api/v1/capabilities`.
+          type: integer
+          format: int64
+          minimum: 1280
+          maximum: 9000
+          default: 1500
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - region_id
+        - name
+        - ipv4_cidr
+      additionalProperties: false
+    UpdateNetworkRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
+    FreeSubnetCidr:
+      type: object
+      properties:
+        prefix_length:
+          type: integer
+          format: int64
+        ipv4_cidr:
+          description: Lowest non-overlapping IPv4 CIDR of `prefix_length`, or null when none is available.
+          type:
+            - string
+            - "null"
+      required:
+        - prefix_length
+        - ipv4_cidr
+      additionalProperties: false
+    NetworkPrefixSourceType:
+      type: string
+      enum:
+        - manual
+        - prefix_pool
+        - byoip
+    NetworkPrefixState:
+      type: string
+      enum:
+        - pending
+        - associating
+        - active
+        - suspended
+        - disassociating
+        - failed
+    NetworkPrefix:
+      description: |-
+        Unified IPv4 or routable IPv6 CIDR prefix attached to a network. Billable IPv6 prefixes carry their inline
+        Billing subscription identifier.
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/NetworkPrefixId
+        network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        ip_version:
+          type: integer
+          format: int32
+          enum:
+            - 4
+            - 6
+        cidr:
+          description: Assigned IPv4 or IPv6 CIDR block; null while pending allocation.
+          type:
+            - string
+            - "null"
+        is_primary:
+          type: boolean
+        source_type:
+          $ref: "#/components/schemas/NetworkPrefixSourceType"
+        internet_line_id:
+          description: Internet line providing external transit for this prefix; null for private IPv4 prefixes.
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/InternetLineId
+            - type: "null"
+        state:
+          $ref: "#/components/schemas/NetworkPrefixState"
+        failure_reason:
+          type:
+            - string
+            - "null"
+        subscription_id:
+          description: Billing subscription UUID for billable prefixes; null for unbilled prefixes.
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+        controller_type:
+          description: Platform controller kind stewarding this prefix's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - network_id
+        - ip_version
+        - cidr
+        - is_primary
+        - source_type
+        - internet_line_id
+        - state
+        - failure_reason
+        - subscription_id
+        - controller_type
+        - controller_id
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    NetworkPrefixListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NetworkPrefix"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateNetworkPrefixRequestBody:
+      type: object
+      properties:
+        ip_version:
+          type: integer
+          format: int32
+          enum:
+            - 4
+            - 6
+        cidr:
+          description: Explicit private IPv4 CIDR when `ip_version` is 4; omitted when allocating IPv6 from an internet line.
+          type: string
+          minLength: 1
+          maxLength: 64
+        internet_line_id:
+          description: Internet line whose `ipv6_billing` is non-null; required when `ip_version` is 6.
+          $ref: ./common.yaml#/components/schemas/InternetLineId
+        billing:
+          description: Selected Billing price for billable IPv6 prefixes; required when `ip_version` is 6.
+          $ref: ./common.yaml#/components/schemas/BillingChoice
+        checkout:
+          description: Optional Billing checkout options for billable IPv6 prefixes.
+          $ref: ./common.yaml#/components/schemas/CheckoutOptions
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - ip_version
+      additionalProperties: false
+    CreateNetworkPrefixResponseBody:
+      type: object
+      properties:
+        prefix:
+          $ref: "#/components/schemas/NetworkPrefix"
+        checkout_session_id:
+          description: Billing Checkout Session UUID for billable prefixes; null for unbilled prefixes.
+          type:
+            - string
+            - "null"
+          format: uuid
+        order_id:
+          description: Billing order UUID once checkout completes; null until then or for unbilled prefixes.
+          type:
+            - string
+            - "null"
+          format: uuid
+      required:
+        - prefix
+        - checkout_session_id
+        - order_id
+      additionalProperties: false
+    SubnetStatus:
+      type: string
+      enum:
+        - pending
+        - available
+        - error
+    Subnet:
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/SubnetId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        name:
+          type: string
+        ipv4_cidr:
+          type:
+            - string
+            - "null"
+        ipv4_gateway_address:
+          type:
+            - string
+            - "null"
+        ipv6_cidr:
+          description: Subnet /64 allocated from the network's IPv6 prefix; null when IPv6 is not configured.
+          type:
+            - string
+            - "null"
+        ipv6_gateway_address:
+          type:
+            - string
+            - "null"
+        ipv4_network_prefix_id:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/NetworkPrefixId
+            - type: "null"
+        ipv6_network_prefix_id:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/NetworkPrefixId
+            - type: "null"
+        status:
+          $ref: "#/components/schemas/SubnetStatus"
+        controller_type:
+          description: Platform controller kind stewarding this subnet's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - network_id
+        - name
+        - ipv4_cidr
+        - ipv4_gateway_address
+        - ipv6_cidr
+        - ipv6_gateway_address
+        - ipv4_network_prefix_id
+        - ipv6_network_prefix_id
+        - status
+        - controller_type
+        - controller_id
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    SubnetListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Subnet"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateSubnetRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        ipv4_cidr:
+          description: Non-overlapping IPv4 CIDR inside one of the network's IPv4 prefixes.
+          type: string
+          minLength: 1
+          maxLength: 32
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - name
+        - ipv4_cidr
+      additionalProperties: false
+    UpdateSubnetRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      minProperties: 1
+      additionalProperties: false
+    NetworkRouteType:
+      description: "`tenant` is a static route created by the project; `peering` is installed by an active peering; `delegated` is installed for a port prefix delegation."
+      type: string
+      enum:
+        - tenant
+        - peering
+        - delegated
+    # Not named Route: generated HTTP servers declare their own Route type in the same package.
+    NetworkRoute:
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/RouteId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        type:
+          $ref: "#/components/schemas/NetworkRouteType"
+        peering_id:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/PeeringId
+            - type: "null"
+        destination_cidr:
+          type: string
+        next_hop_address:
+          description: Private next-hop address; null for peering routes.
+          type:
+            - string
+            - "null"
+        description:
+          type: string
+        controller_type:
+          description: Platform controller kind stewarding this route's lifecycle; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 64
+          readOnly: true
+        controller_id:
+          description: Platform controller resource identifier; null when user-controlled.
+          type:
+            - string
+            - "null"
+          maxLength: 128
+          readOnly: true
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - network_id
+        - type
+        - peering_id
+        - destination_cidr
+        - next_hop_address
+        - description
+        - controller_type
+        - controller_id
+        - labels
+        - created_at
+      additionalProperties: false
+    NetworkRouteListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NetworkRoute"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateNetworkRouteRequestBody:
+      type: object
+      properties:
+        destination_cidr:
+          description: Destination CIDR; cannot be `0.0.0.0/0` or match a subnet CIDR of the network.
+          type: string
+          minLength: 1
+          maxLength: 64
+        next_hop_address:
+          description: Private IP address inside a subnet of the network.
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 512
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - destination_cidr
+        - next_hop_address
+      additionalProperties: false
+    NetworkPeeringAcceptance:
+      type: string
+      enum:
+        - pending
+        - accepted
+        - rejected
+    NetworkPeeringStatus:
+      type: string
+      enum:
+        - pending
+        - provisioning
+        - active
+        - deleting
+        - deleted
+        - failed
+    NetworkPeering:
+      type: object
+      properties:
+        id:
+          $ref: ./common.yaml#/components/schemas/PeeringId
+        region_id:
+          $ref: ./common.yaml#/components/schemas/RegionId
+        name:
+          type: string
+        requester_project_id:
+          type: string
+          format: uuid
+        accepter_project_id:
+          type: string
+          format: uuid
+        requester_network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        accepter_network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        acceptance:
+          $ref: "#/components/schemas/NetworkPeeringAcceptance"
+        status:
+          $ref: "#/components/schemas/NetworkPeeringStatus"
+        failure_reason:
+          type:
+            - string
+            - "null"
+        latest_operation:
+          anyOf:
+            - $ref: ./common.yaml#/components/schemas/LatestOperation
+            - type: "null"
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - region_id
+        - name
+        - requester_project_id
+        - accepter_project_id
+        - requester_network_id
+        - accepter_network_id
+        - acceptance
+        - status
+        - failure_reason
+        - latest_operation
+        - labels
+        - created_at
+        - updated_at
+      additionalProperties: false
+    NetworkPeeringListResponseBody:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NetworkPeering"
+        pagination:
+          $ref: ../../type/v1/pagination.yaml#/components/schemas/OffsetPagination
+      required:
+        - items
+        - pagination
+      additionalProperties: false
+    CreateNetworkPeeringRequestBody:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        requester_network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        accepter_project_id:
+          type: string
+          format: uuid
+        accepter_network_id:
+          $ref: ./common.yaml#/components/schemas/NetworkId
+        labels:
+          $ref: ./common.yaml#/components/schemas/Labels
+      required:
+        - name
+        - requester_network_id
+        - accepter_project_id
+        - accepter_network_id
+      additionalProperties: false
