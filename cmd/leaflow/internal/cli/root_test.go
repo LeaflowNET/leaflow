@@ -241,21 +241,15 @@ func TestDynamicCommandPrintsCheckoutNoticeToStderr(t *testing.T) {
 	t.Setenv("LEAFLOW_CONSOLE_URL", "https://console.leaflow.test")
 
 	const (
-		purchaseID = "11111111-1111-4111-8111-111111111111"
+		instanceID = "ins_01h2xcejqtf2nbrexx3vqjhp41"
 		sessionID  = "22222222-2222-4222-8222-222222222222"
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/purchases/" + purchaseID:
-			_, _ = w.Write([]byte(`{
-				"id": "` + purchaseID + `",
-				"state": "checkout_open",
-				"checkout_session_id": "` + sessionID + `",
-				"delivered": false,
-				"billing_settled": false
-			}`))
+		case "/api/v2/instances/" + instanceID:
+			_, _ = w.Write([]byte(`{"checkout_session_id":"` + sessionID + `","status":"pending"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -266,14 +260,14 @@ func TestDynamicCommandPrintsCheckoutNoticeToStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.EditContext("").Endpoints = map[string]string{"swas": server.URL}
+	cfg.EditContext("").Endpoints = map[string]string{"compute": server.URL}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
 
 	var out, stderr bytes.Buffer
 	app := &App{Out: &out, Err: &stderr, In: strings.NewReader("")}
-	if code := app.Run([]string{"swas", "get-purchase", purchaseID, "-o", "json"}); code != ExitOK {
+	if code := app.Run([]string{"compute", "get-instance", instanceID, "-o", "json"}); code != ExitOK {
 		t.Fatalf("code=%d stderr=%s", code, stderr.String())
 	}
 

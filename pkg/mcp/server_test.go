@@ -516,7 +516,6 @@ func TestFleetBase64AutoDecodeAndSecretEnvInjectionRedaction(t *testing.T) {
 
 func TestCallAttachesCheckoutURLOnSuccessAndRefusal(t *testing.T) {
 	const (
-		purchaseID = "11111111-1111-4111-8111-111111111111"
 		sessionID  = "22222222-2222-4222-8222-222222222222"
 		invoiceID  = "33333333-3333-4333-8333-333333333333"
 		instanceID = "ins_01h2xcejqtf2nbrexx3vqjhp41"
@@ -526,14 +525,6 @@ func TestCallAttachesCheckoutURLOnSuccessAndRefusal(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
-		case "/api/v1/purchases/" + purchaseID:
-			_, _ = w.Write([]byte(`{
-				"id": "` + purchaseID + `",
-				"state": "checkout_open",
-				"checkout_session_id": "` + sessionID + `",
-				"delivered": false,
-				"billing_settled": false
-			}`))
 		case "/api/v1/checkout-sessions/" + sessionID:
 			_, _ = w.Write([]byte(`{
 				"id": "` + sessionID + `",
@@ -560,10 +551,9 @@ func TestCallAttachesCheckoutURLOnSuccessAndRefusal(t *testing.T) {
 	defer backend.Close()
 
 	client, err := leaflow.New(leaflow.Options{
-		Services: []string{"swas", "billing", "compute"},
+		Services: []string{"billing", "compute"},
 		Endpoints: transport.Endpoints{
 			Overrides: map[string]string{
-				"swas":    backend.URL,
 				"billing": backend.URL,
 				"compute": backend.URL,
 			},
@@ -587,15 +577,7 @@ func TestCallAttachesCheckoutURLOnSuccessAndRefusal(t *testing.T) {
 
 	ctx := context.Background()
 
-	swasRes := server.call(ctx, "swas", "get-purchase", map[string]any{"purchaseId": purchaseID})
-	if swasRes.IsError {
-		t.Fatalf("swas call failed: %s", contentText(swasRes))
-	}
 	wantSessionURL := "https://console.leaflow.test/checkout?session=" + sessionID
-	if got := contentText(swasRes); !strings.Contains(got, "<checkout_url>"+wantSessionURL+"</checkout_url>") {
-		t.Fatalf("swas reply missing checkout_url:\n%s", got)
-	}
-
 	billingRes := server.call(ctx, "billing", "get-checkout-session", map[string]any{"checkoutSessionId": sessionID})
 	if billingRes.IsError {
 		t.Fatalf("billing call failed: %s", contentText(billingRes))

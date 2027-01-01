@@ -139,32 +139,6 @@ func TestFindCheckoutURL(t *testing.T) {
 			want: "https://console.leaflow.test/checkout?session=sess-open",
 		},
 		{
-			name:      "swas purchase checkout_open emits link",
-			service:   "swas",
-			operation: "get-purchase",
-			value: map[string]any{
-				"id":                  "pur-1",
-				"state":               "checkout_open",
-				"checkout_session_id": "sess-swas",
-				"delivered":           false,
-				"billing_settled":     false,
-			},
-			want: "https://console.leaflow.test/checkout?session=sess-swas",
-		},
-		{
-			name:      "swas purchase submitted before checkout ready emits nothing",
-			service:   "swas",
-			operation: "create-purchase",
-			value: map[string]any{
-				"id":                  "pur-1",
-				"state":               "submitted",
-				"checkout_session_id": "sess-swas",
-				"delivered":           false,
-				"billing_settled":     false,
-			},
-			want: "",
-		},
-		{
 			name:      "fleet pending_change emits link",
 			service:   "fleet",
 			operation: "get-subscription",

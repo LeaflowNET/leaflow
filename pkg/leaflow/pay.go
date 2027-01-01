@@ -103,12 +103,6 @@ func FindCheckoutSessionID(service string, value any) string {
 		}
 		return id
 	}
-	if service == "swas" {
-		if stringField(fields, "state") == "checkout_open" {
-			return stringField(fields, "checkout_session_id")
-		}
-		return ""
-	}
 	if sessionID := stringField(fields, "checkout_session_id"); sessionID != "" && stringField(fields, "order_id") == "" {
 		status := stringField(fields, "status")
 		if (status == "" || status == "pending") && stringField(fields, "failure_reason") == "" {

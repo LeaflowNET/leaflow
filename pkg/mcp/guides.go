@@ -115,7 +115,7 @@ var guideCatalog = []guideSpec{
 		file:        "guides/web-checkout.md",
 		title:       "Web Checkout & Purchasing",
 		description: "Price resources, open Checkout Sessions, hand off Console checkout_url links for browser payment (or confirm headlessly with balance when requested), and verify delivery.",
-		services:    []string{"billing", "compute", "blockstorage", "fabric", "swas", "fleet", "membership", "canopy", "mail", "okdata"},
+		services:    []string{"billing", "compute", "blockstorage", "fabric", "fleet", "membership", "canopy", "mail", "okdata"},
 		writeOnly:   true,
 		promptName:  "web-checkout",
 		promptDesc:  "Price and purchase, resize, or renew Leaflow resources via Console web checkout.",

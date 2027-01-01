@@ -264,7 +264,7 @@ operation's schema.
 
 	if !s.client.ReadOnly() && s.hasCheckoutService() {
 		guidelines = append(guidelines,
-			`Checkout: product purchases, upgrades, and enablements take no checkout options and always open a Billing Checkout Session (for swas, call create-purchase and poll get-purchase until state is checkout_open). By default, present the returned checkout_url for browser payment so nothing is charged without human confirmation; only call billing/confirm-checkout-session with payment_behavior: "error_if_incomplete" when the user explicitly requests headless balance payment and an account session is active. Poll the resource or checkout session until delivery finishes.`,
+			`Checkout: product purchases, upgrades, and enablements take no checkout options and always open a Billing Checkout Session. By default, present the returned checkout_url for browser payment so nothing is charged without human confirmation; only call billing/confirm-checkout-session with payment_behavior: "error_if_incomplete" when the user explicitly requests headless balance payment and an account session is active. Poll the resource or checkout session until delivery finishes.`,
 		)
 	}
 
@@ -309,7 +309,7 @@ operation's schema.
 func (s *Server) hasCheckoutService() bool {
 	for _, service := range s.client.Services() {
 		switch service.Name {
-		case "billing", "compute", "blockstorage", "fabric", "swas", "fleet", "membership", "canopy", "mail", "okdata":
+		case "billing", "compute", "blockstorage", "fabric", "fleet", "membership", "canopy", "mail", "okdata":
 			return true
 		}
 	}

@@ -129,7 +129,7 @@ leaflow update
 ## Web checkout
 
 Purchases created with deferred checkout (such as `compute create-instance` with
-`checkout.mode=deferred`, `swas create-purchase`, or a renewal Checkout Session)
+`checkout.mode=deferred` or a renewal Checkout Session)
 return a `checkout_session_id`. Open the hosted Console checkout page directly
 from the CLI:
 
